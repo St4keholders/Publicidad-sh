@@ -179,7 +179,7 @@ export async function rescheduleCalendarEvent(
         timeZone: config.APP_TIMEZONE,
       },
     },
-    sendUpdates: "all",
+    sendUpdates: forceReal ? "none" : "all",
   });
 
   return {
@@ -206,6 +206,6 @@ export async function cancelCalendarEvent(
   await calendar.events.delete({
     calendarId: config.GOOGLE_CALENDAR_ID,
     eventId,
-    sendUpdates: "all",
+    sendUpdates: forceReal ? "none" : "all",
   });
 }

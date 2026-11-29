@@ -115,7 +115,10 @@ export function validateSlot(
   if (!allowedDays.includes(bogotaStart.dayOfWeek)) {
     return {
       valid: false,
-      reason: "Las citas solo están disponibles en los días laborales configurados.",
+      reason:
+        allowedDays.join(",") === "1,2,3,4,5"
+          ? "Las citas solo están disponibles de lunes a viernes."
+          : "Las citas solo están disponibles en los días laborales configurados.",
     };
   }
 
