@@ -925,7 +925,13 @@ export type Database = {
       }
       campaign_stats: { Args: { p_campaign_id: string }; Returns: Json }
       claim_campaign_batch: {
-        Args: { p_campaign_id?: string; p_limit: number }
+        Args: {
+          p_campaign_daily_cap?: number
+          p_campaign_id?: string
+          p_day_start?: string
+          p_global_daily_cap?: number
+          p_limit: number
+        }
         Returns: {
           brand_id: string
           campaign_id: string

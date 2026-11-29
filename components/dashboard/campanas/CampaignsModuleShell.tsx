@@ -3,7 +3,13 @@
 import { useState } from "react";
 import { TemplatesTab } from "@/components/dashboard/plantillas/TemplatesTab";
 import type { TemplateRecord } from "@/components/dashboard/plantillas/TemplateBuilderModal";
+import {
+  CampaignsTab,
+  type CampaignListRecord,
+  type GlobalCampaignIndicator,
+} from "@/components/dashboard/campanas/CampaignsTab";
 import type { BrandKey } from "@/components/ui/BrandBadge";
+import type { ContactFilters } from "@/lib/contacts/query";
 
 interface BrandOption {
   id: string;
@@ -20,14 +26,27 @@ interface CampaignsModuleShellProps {
   brands: BrandOption[];
   contactFields: ContactFieldOption[];
   initialTemplates: TemplateRecord[];
+  initialCampaigns: CampaignListRecord[];
+  globalIndicator: GlobalCampaignIndicator;
   defaultTab?: "campanas" | "plantillas";
+  initialOpenWizard?: boolean;
+  initialAudience?: {
+    mode: "ids" | "filter";
+    contactIds?: string[];
+    filters?: ContactFilters;
+    brandKey?: BrandKey;
+  } | null;
 }
 
 export function CampaignsModuleShell({
   brands,
   contactFields,
   initialTemplates,
-  defaultTab = "plantillas",
+  initialCampaigns,
+  globalIndicator,
+  defaultTab = "campanas",
+  initialOpenWizard = false,
+  initialAudience = null,
 }: CampaignsModuleShellProps) {
   const [tab, setTab] = useState<"campanas" | "plantillas">(defaultTab);
 
@@ -37,7 +56,7 @@ export function CampaignsModuleShell({
         <div>
           <h1 className="text-[20px] font-semibold text-[#0A0A0A]">Campañas y plantillas</h1>
           <p className="text-[13px] text-[#525252] mt-0.5">
-            Gestiona plantillas aprobadas por Meta y envíos masivos dosificados.
+            Gestiona envíos masivos dosificados y plantillas oficiales de Meta.
           </p>
         </div>
 
@@ -54,7 +73,7 @@ export function CampaignsModuleShell({
               tab === "campanas" ? "bg-[#0A0A0A] text-white" : "text-[#525252] hover:bg-[#FAFAFA]"
             }`}
           >
-            Campañas
+            Campañas ({initialCampaigns.length})
           </button>
           <button
             type="button"
@@ -77,9 +96,15 @@ export function CampaignsModuleShell({
           initialTemplates={initialTemplates}
         />
       ) : (
-        <div className="p-8 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] text-center text-[13px] text-[#525252]">
-          Módulo de campañas en construcción (Fase 05).
-        </div>
+        <CampaignsTab
+          brands={brands}
+          templates={initialTemplates}
+          contactFields={contactFields}
+          initialCampaigns={initialCampaigns}
+          globalIndicator={globalIndicator}
+          initialOpenWizard={initialOpenWizard}
+          initialAudience={initialAudience}
+        />
       )}
     </div>
   );
