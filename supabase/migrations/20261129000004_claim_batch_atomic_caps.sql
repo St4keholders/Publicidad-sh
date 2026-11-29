@@ -44,12 +44,16 @@ BEGIN
 
   v_effective_limit := GREATEST(COALESCE(p_limit, 1), 0);
 
-  -- Contar enviados + en proceso ('sending') hoy a nivel global
+  -- Contar enviados + en proceso ('sending') hoy a nivel global (ventana acotada de 24 h del día Bogotá)
   IF p_global_daily_cap IS NOT NULL THEN
     SELECT count(*) INTO v_global_used
     FROM campaign_recipients
     WHERE status = 'sending'
-       OR (sent_at >= v_day_start AND status IN ('sent', 'delivered', 'read', 'replied'));
+       OR (
+         sent_at >= v_day_start
+         AND sent_at < v_day_start + interval '1 day'
+         AND status IN ('sent', 'delivered', 'read', 'replied')
+       );
     v_effective_limit := LEAST(v_effective_limit, GREATEST(0, p_global_daily_cap - v_global_used));
   END IF;
 
@@ -60,7 +64,11 @@ BEGIN
     WHERE campaign_recipients.campaign_id = p_campaign_id
       AND (
         status = 'sending'
-        OR (sent_at >= v_day_start AND status IN ('sent', 'delivered', 'read', 'replied'))
+        OR (
+          sent_at >= v_day_start
+          AND sent_at < v_day_start + interval '1 day'
+          AND status IN ('sent', 'delivered', 'read', 'replied')
+        )
       );
     v_effective_limit := LEAST(v_effective_limit, GREATEST(0, p_campaign_daily_cap - v_camp_used));
   END IF;

@@ -319,12 +319,14 @@ export async function runCampaignCronCycle(
   );
 
   const dayStartIso = getBogotaDayStartIso(now);
+  const dayEndIso = new Date(new Date(dayStartIso).getTime() + 24 * 60 * 60 * 1000).toISOString();
 
-  // Contar enviados hoy en TODAS las campañas (Bogotá)
+  // Contar enviados hoy en TODAS las campañas (Bogotá, día acotado)
   const { count: globalSentToday } = await supabase
     .from("campaign_recipients")
     .select("id", { count: "exact", head: true })
     .gte("sent_at", dayStartIso)
+    .lt("sent_at", dayEndIso)
     .in("status", ["sent", "delivered", "read", "replied"]);
 
   let remainingGlobalToday = Math.max(0, safeGlobalCap - (globalSentToday || 0));
@@ -408,6 +410,7 @@ export async function runCampaignCronCycle(
       .select("id", { count: "exact", head: true })
       .eq("campaign_id", camp.id)
       .gte("sent_at", dayStartIso)
+      .lt("sent_at", dayEndIso)
       .in("status", ["sent", "delivered", "read", "replied"]);
 
     const remainingCampaignToday = Math.max(0, effectiveCampaignCap - (campSentToday || 0));
