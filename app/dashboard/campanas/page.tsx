@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { CampaignsModuleShell } from "@/components/dashboard/campanas/CampaignsModuleShell";
 import type { TemplateRecord } from "@/components/dashboard/plantillas/TemplateBuilderModal";
@@ -17,6 +18,7 @@ async function CampanasLoader({
 }: {
   searchParamsPromise: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await connection();
   const sp = await searchParamsPromise;
   const admin = createAdminClient();
   const config = getConfig();

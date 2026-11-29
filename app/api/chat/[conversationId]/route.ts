@@ -40,6 +40,7 @@ export async function GET(
       .select("*")
       .eq("conversation_id", conversationId)
       .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
       .limit(200),
     admin
       .from("appointments")

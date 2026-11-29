@@ -1,9 +1,11 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { createSessionClient } from "@/lib/supabase/server";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { GlobalBotToggle } from "@/components/dashboard/GlobalBotToggle";
 
 async function DashboardShell({ children }: { children: React.ReactNode }) {
+  await connection();
   const supabase = await createSessionClient();
   const {
     data: { user },

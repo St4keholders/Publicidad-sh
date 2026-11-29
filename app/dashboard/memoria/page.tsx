@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import {
   MemoryWorkspace,
@@ -11,6 +12,7 @@ import type { SimulatorCampaignOption } from "@/components/dashboard/memoria/Mem
 import type { BrandKey } from "@/components/ui/BrandBadge";
 
 async function MemoriaDataLoader() {
+  await connection();
   const supabase = createAdminClient();
 
   const [brandsRes, memoriesRes, knowledgeRes, fieldsRes, campaignsRes] = await Promise.all([

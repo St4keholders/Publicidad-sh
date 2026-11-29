@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import {
   Search,
   Send,
@@ -11,9 +11,12 @@ import {
   AlertCircle,
   Edit3,
   Trash2,
+  RotateCcw,
 } from "lucide-react";
 import { createBrowserClient } from "@/lib/supabase/client";
 import { BrandBadge, StatusBadge, type BrandKey } from "@/components/ui/BrandBadge";
+import { InteractivePreview } from "@/components/dashboard/chat/InteractivePreview";
+import { formatMessageErrorDetail } from "@/lib/whatsapp/interactive";
 import { formatContactFullName, formatDateTimeColombia } from "@/lib/utils/format-colombia";
 
 export interface ChatConversationItem {
@@ -60,6 +63,7 @@ export interface ChatMessageRecord {
   template_name: string | null;
   interactive: Record<string, unknown> | null;
   status: "draft" | "sent" | "delivered" | "read" | "failed";
+  error?: string | null;
   error_code: string | null;
   suggested: boolean;
   created_at: string;
@@ -91,15 +95,42 @@ interface ChatGeneralWorkspaceProps {
   initialAppointments?: ChatAppointmentItem[];
   disableRealtime?: boolean;
   nowMsOverride?: number;
+  initialNowMs?: number;
 }
 
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
+const REALTIME_DEBOUNCE_MS = 300;
+const FALLBACK_POLL_MS = 15_000;
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 30_000;
 
 export function isWindow24hOpen(lastInboundAt: string | null | undefined, nowMs: number): boolean {
   if (!lastInboundAt) return false;
   const ts = new Date(lastInboundAt).getTime();
   if (Number.isNaN(ts)) return false;
   return nowMs - ts < WINDOW_24H_MS;
+}
+
+/**
+ * Ordena siempre los mensajes por `created_at` ascendente y desempata por `id` ascendente,
+ * deduplicando por `id` para evitar duplicados o desorden tras eventos de Realtime.
+ */
+export function sortChatMessages(list: ChatMessageRecord[]): ChatMessageRecord[] {
+  const byId = new Map<string, ChatMessageRecord>();
+  for (const msg of list) {
+    byId.set(msg.id, msg);
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const ta = Date.parse(a.created_at);
+    const tb = Date.parse(b.created_at);
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+      return ta - tb;
+    }
+    if (a.created_at !== b.created_at) {
+      return a.created_at.localeCompare(b.created_at);
+    }
+    return a.id.localeCompare(b.id);
+  });
 }
 
 export function ChatGeneralWorkspace({
@@ -112,12 +143,15 @@ export function ChatGeneralWorkspace({
   initialAppointments = [],
   disableRealtime = false,
   nowMsOverride,
+  initialNowMs,
 }: ChatGeneralWorkspaceProps) {
   const [conversations, setConversations] = useState<ChatConversationItem[]>(initialConversations);
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedConversationId || initialConversations[0]?.id || null
   );
-  const [messages, setMessages] = useState<ChatMessageRecord[]>(initialMessages);
+  const [messages, setMessages] = useState<ChatMessageRecord[]>(() =>
+    sortChatMessages(initialMessages)
+  );
   const [appointments, setAppointments] = useState<ChatAppointmentItem[]>(initialAppointments);
 
   // Filtros de bandeja (§8 Fase 06)
@@ -129,20 +163,56 @@ export function ChatGeneralWorkspace({
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [suggestionsOnly, setSuggestionsOnly] = useState(false);
 
-  // Composer y modo sugerido
+  // Composer, modo sugerido y reintento de fallidos
   const [draftInput, setDraftInput] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState(approvedTemplates[0]?.id || "");
   const [editingSuggestionId, setEditingSuggestionId] = useState<string | null>(null);
   const [editingSuggestionText, setEditingSuggestionText] = useState("");
   const [sending, setSending] = useState(false);
+  const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Referencias estables para el canal Realtime (evita destruir el canal al cambiar filtros o chat)
+  const selectedIdRef = useRef<string | null>(selectedId);
+  const nowMsOverrideRef = useRef<number | undefined>(nowMsOverride);
+  const filtersRef = useRef({
+    brandFilter,
+    campaignFilter,
+    leadFilter,
+    needsHumanOnly,
+    unreadOnly,
+    suggestionsOnly,
+    search,
+  });
+  const threadRequestSeqRef = useRef(0);
+  const inboxRequestSeqRef = useRef(0);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    nowMsOverrideRef.current = nowMsOverride;
+  }, [nowMsOverride]);
+
+  useEffect(() => {
+    filtersRef.current = {
+      brandFilter,
+      campaignFilter,
+      leadFilter,
+      needsHumanOnly,
+      unreadOnly,
+      suggestionsOnly,
+      search,
+    };
+  }, [brandFilter, campaignFilter, leadFilter, needsHumanOnly, unreadOnly, suggestionsOnly, search]);
 
   const selectedConv = useMemo(
     () => conversations.find((c) => c.id === selectedId) || null,
     [conversations, selectedId]
   );
 
-  const [clockMs] = useState<number>(() => nowMsOverride ?? Date.now());
+  const [clockMs, setClockMs] = useState<number>(() => nowMsOverride ?? initialNowMs ?? Date.now());
   const windowOpen = isWindow24hOpen(selectedConv?.last_inbound_at, nowMsOverride ?? clockMs);
 
   const pendingSuggestions = useMemo(
@@ -150,80 +220,227 @@ export function ChatGeneralWorkspace({
     [messages]
   );
   const regularMessages = useMemo(
-    () => messages.filter((m) => !(m.suggested && m.status === "draft")),
+    () => sortChatMessages(messages.filter((m) => !(m.suggested && m.status === "draft"))),
     [messages]
   );
 
   const loadInbox = useCallback(async () => {
+    const f = filtersRef.current;
     const sp = new URLSearchParams();
-    if (brandFilter !== "all") sp.set("brandId", brandFilter);
-    if (campaignFilter !== "all") sp.set("campaignId", campaignFilter);
-    if (leadFilter !== "all") sp.set("leadStatus", leadFilter);
-    if (needsHumanOnly) sp.set("needsHuman", "true");
-    if (unreadOnly) sp.set("unreadOnly", "true");
-    if (suggestionsOnly) sp.set("hasSuggestions", "true");
-    if (search.trim()) sp.set("search", search.trim());
+    if (f.brandFilter !== "all") sp.set("brandId", f.brandFilter);
+    if (f.campaignFilter !== "all") sp.set("campaignId", f.campaignFilter);
+    if (f.leadFilter !== "all") sp.set("leadStatus", f.leadFilter);
+    if (f.needsHumanOnly) sp.set("needsHuman", "true");
+    if (f.unreadOnly) sp.set("unreadOnly", "true");
+    if (f.suggestionsOnly) sp.set("hasSuggestions", "true");
+    if (f.search.trim()) sp.set("search", f.search.trim());
 
-    const res = await fetch(`/api/chat?${sp.toString()}`);
-    if (res.ok) {
-      const data = (await res.json()) as { items: ChatConversationItem[] };
+    const reqSeq = ++inboxRequestSeqRef.current;
+    try {
+      const res = await fetch(`/api/chat?${sp.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { items?: ChatConversationItem[] };
+      if (reqSeq !== inboxRequestSeqRef.current || !Array.isArray(data.items)) return;
       setConversations(data.items);
+    } catch {
+      // Ignorar fallo transitorio de red en recarga en segundo plano
     }
-  }, [brandFilter, campaignFilter, leadFilter, needsHumanOnly, unreadOnly, suggestionsOnly, search]);
-
-  const loadThread = useCallback(async (convId: string) => {
-    const res = await fetch(`/api/chat/${convId}`);
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      conversation: ChatConversationItem;
-      messages: ChatMessageRecord[];
-      appointments: ChatAppointmentItem[];
-    };
-    setMessages(data.messages);
-    setAppointments(data.appointments);
-    setConversations((prev) =>
-      prev.map((c) => (c.id === convId ? { ...c, unread_count: 0 } : c))
-    );
   }, []);
 
-  // Suscripción Supabase Realtime a messages y conversations (§5 y Fase 06)
+  const loadThread = useCallback(
+    async (convId: string) => {
+      const reqSeq = ++threadRequestSeqRef.current;
+      try {
+        const res = await fetch(`/api/chat/${convId}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          conversation?: Partial<ChatConversationItem>;
+          messages?: ChatMessageRecord[];
+          appointments?: ChatAppointmentItem[];
+        };
+        if (reqSeq !== threadRequestSeqRef.current || selectedIdRef.current !== convId) return;
+
+        const sorted = sortChatMessages(Array.isArray(data.messages) ? data.messages : []);
+        setMessages(sorted);
+        if (Array.isArray(data.appointments)) {
+          setAppointments(data.appointments);
+        }
+        if (nowMsOverrideRef.current === undefined) {
+          setClockMs(Date.now());
+        }
+        setConversations((prev) =>
+          prev.map((c) => {
+            if (c.id !== convId) return c;
+            const nextConv = data.conversation;
+            return {
+              ...c,
+              ...(nextConv?.last_inbound_at !== undefined
+                ? { last_inbound_at: nextConv.last_inbound_at }
+                : {}),
+              ...(nextConv?.last_message_at !== undefined
+                ? { last_message_at: nextConv.last_message_at }
+                : {}),
+              ...(nextConv?.needs_human !== undefined ? { needs_human: nextConv.needs_human } : {}),
+              ...(nextConv?.bot_enabled !== undefined ? { bot_enabled: nextConv.bot_enabled } : {}),
+              ...(nextConv?.bot_mode_override !== undefined
+                ? { bot_mode_override: nextConv.bot_mode_override }
+                : {}),
+              unread_count: 0,
+              has_pending_suggestion: sorted.some((m) => m.suggested && m.status === "draft"),
+            };
+          })
+        );
+      } catch {
+        // Ignorar fallo transitorio de red en recarga en segundo plano
+      }
+    },
+    []
+  );
+
+  // Suscripción Supabase Realtime creada una sola vez al montar + debounce 300 ms + reconexión backoff + respaldo 15 s
   useEffect(() => {
     if (disableRealtime || typeof window === "undefined") return;
     if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) return;
 
     const supabase = createBrowserClient();
-    const channel = supabase
-      .channel("chat-general-realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "messages" },
-        (payload) => {
-          const row = payload.new as ChatMessageRecord | undefined;
-          if (!row?.id) return;
-          if (row.conversation_id === selectedId) {
-            setMessages((prev) => {
-              const exists = prev.some((m) => m.id === row.id);
-              return exists ? prev.map((m) => (m.id === row.id ? row : m)) : [...prev, row];
-            });
+    let isDisposed = false;
+    let activeChannel: ReturnType<typeof supabase.channel> | null = null;
+    let reconnectAttempt = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let threadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let inboxDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleInboxReload = () => {
+      if (isDisposed) return;
+      if (inboxDebounceTimer) clearTimeout(inboxDebounceTimer);
+      inboxDebounceTimer = setTimeout(() => {
+        inboxDebounceTimer = null;
+        if (!isDisposed) {
+          void loadInbox();
+        }
+      }, REALTIME_DEBOUNCE_MS);
+    };
+
+    const scheduleThreadReload = (convId: string) => {
+      if (isDisposed) return;
+      if (threadDebounceTimer) clearTimeout(threadDebounceTimer);
+      threadDebounceTimer = setTimeout(() => {
+        threadDebounceTimer = null;
+        if (!isDisposed && selectedIdRef.current === convId) {
+          void loadThread(convId);
+        }
+      }, REALTIME_DEBOUNCE_MS);
+    };
+
+    const scheduleReconnect = () => {
+      if (isDisposed || reconnectTimer) return;
+      const delayMs = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempt, RECONNECT_MAX_MS);
+      reconnectAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!isDisposed) {
+          connectChannel();
+        }
+      }, delayMs);
+    };
+
+    const connectChannel = () => {
+      if (isDisposed) return;
+      if (activeChannel) {
+        const previous = activeChannel;
+        activeChannel = null;
+        void supabase.removeChannel(previous);
+      }
+
+      const channel = supabase
+        .channel("chat-general-realtime")
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "messages" },
+          (payload) => {
+            const newRow = payload.new as Partial<ChatMessageRecord> | undefined;
+            const oldRow = payload.old as Partial<ChatMessageRecord> | undefined;
+            const convId = newRow?.conversation_id || oldRow?.conversation_id;
+            const currentSelected = selectedIdRef.current;
+
+            if (currentSelected && (!convId || convId === currentSelected)) {
+              scheduleThreadReload(currentSelected);
+            }
+            scheduleInboxReload();
           }
-          void loadInbox();
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "conversations" },
+          () => {
+            scheduleInboxReload();
+          }
+        );
+
+      activeChannel = channel;
+
+      channel.subscribe((status) => {
+        if (isDisposed || activeChannel !== channel) return;
+        if (status === "SUBSCRIBED") {
+          const wasReconnecting = reconnectAttempt > 0;
+          reconnectAttempt = 0;
+          if (wasReconnecting) {
+            scheduleInboxReload();
+            if (selectedIdRef.current) {
+              scheduleThreadReload(selectedIdRef.current);
+            }
+          }
+        } else if (
+          status === "CHANNEL_ERROR" ||
+          status === "TIMED_OUT" ||
+          status === "CLOSED"
+        ) {
+          scheduleReconnect();
         }
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversations" },
-        () => {
-          void loadInbox();
+      });
+    };
+
+    connectChannel();
+
+    // Respaldo cada 15 s mientras la pestaña esté visible
+    const pollInterval = setInterval(() => {
+      if (isDisposed) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      void loadInbox();
+      if (selectedIdRef.current) {
+        void loadThread(selectedIdRef.current);
+      }
+    }, FALLBACK_POLL_MS);
+
+    const handleVisibilityChange = () => {
+      if (isDisposed) return;
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void loadInbox();
+        if (selectedIdRef.current) {
+          void loadThread(selectedIdRef.current);
         }
-      )
-      .subscribe();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      void supabase.removeChannel(channel);
+      isDisposed = true;
+      clearInterval(pollInterval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (threadDebounceTimer) clearTimeout(threadDebounceTimer);
+      if (inboxDebounceTimer) clearTimeout(inboxDebounceTimer);
+      if (activeChannel) {
+        const ch = activeChannel;
+        activeChannel = null;
+        void supabase.removeChannel(ch);
+      }
     };
-  }, [disableRealtime, selectedId, loadInbox]);
+  }, [disableRealtime, loadInbox, loadThread]);
 
   async function handleSelectConversation(convId: string) {
+    selectedIdRef.current = convId;
     setSelectedId(convId);
     setFeedback(null);
     setEditingSuggestionId(null);
@@ -246,7 +463,7 @@ export function ChatGeneralWorkspace({
         setFeedback(data.error || "No se pudo enviar el mensaje.");
         return;
       }
-      setMessages((prev) => [...prev, data.message!]);
+      setMessages((prev) => sortChatMessages([...prev, data.message!]));
       setDraftInput("");
     } finally {
       setSending(false);
@@ -268,9 +485,30 @@ export function ChatGeneralWorkspace({
         setFeedback(data.error || "No se pudo enviar la plantilla.");
         return;
       }
-      setMessages((prev) => [...prev, data.message!]);
+      setMessages((prev) => sortChatMessages([...prev, data.message!]));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function handleRetryMessage(msg: ChatMessageRecord) {
+    if (!selectedConv || !windowOpen || retryingMessageId || sending) return;
+    setRetryingMessageId(msg.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/chat/${selectedConv.id}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "retry", messageId: msg.id }),
+      });
+      const data = (await res.json()) as { ok?: boolean; message?: ChatMessageRecord; error?: string };
+      if (!res.ok || !data.message) {
+        setFeedback(data.error || "No se pudo reintentar el envío del mensaje.");
+        return;
+      }
+      setMessages((prev) => sortChatMessages([...prev, data.message!]));
+    } finally {
+      setRetryingMessageId(null);
     }
   }
 
@@ -300,7 +538,9 @@ export function ChatGeneralWorkspace({
       if (action === "discard") {
         setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       } else if (data.message) {
-        setMessages((prev) => prev.map((m) => (m.id === msg.id ? data.message! : m)));
+        setMessages((prev) =>
+          sortChatMessages(prev.map((m) => (m.id === msg.id ? data.message! : m)))
+        );
       }
       setEditingSuggestionId(null);
     } finally {
@@ -545,59 +785,108 @@ export function ChatGeneralWorkspace({
             </div>
 
             {/* Mensajes */}
-            <div className="flex-1 p-4 overflow-y-auto space-y-3">
+            <div className="flex-1 p-4 overflow-y-auto space-y-3" data-testid="chat-thread-messages">
               {regularMessages.map((m) => {
                 const isOut = m.direction === "out";
+                const hasHeader = Boolean(
+                  (m.type === "template" && m.template_name) || m.type === "audio"
+                );
+                const errorDetail =
+                  isOut && m.status === "failed"
+                    ? formatMessageErrorDetail(m.error, m.error_code)
+                    : null;
+
                 return (
                   <div
                     key={m.id}
+                    data-testid="chat-message-item"
+                    data-message-id={m.id}
                     className={`flex flex-col ${isOut ? "items-end" : "items-start"}`}
                   >
                     <div
-                      className={`max-w-[82%] rounded-[6px] px-3.5 py-2.5 text-[13px] leading-relaxed ${
+                      className={`max-w-[82%] rounded-[6px] overflow-hidden text-[13px] leading-relaxed ${
                         isOut
                           ? "bg-[#0A0A0A] text-white"
                           : "bg-white text-[#0A0A0A] border border-[#E5E5E5]"
                       }`}
                     >
-                      {m.type === "template" && m.template_name && (
-                        <div className="flex items-center gap-1 text-[12px] opacity-80 mb-1">
-                          <FileText size={14} strokeWidth={1.5} />
-                          <span>Plantilla: {m.template_name}</span>
+                      {hasHeader && (
+                        <div className="px-3.5 pt-2.5">
+                          {m.type === "template" && m.template_name && (
+                            <div className="flex items-center gap-1 text-[12px] opacity-80 mb-1">
+                              <FileText size={14} strokeWidth={1.5} />
+                              <span>Plantilla: {m.template_name}</span>
+                            </div>
+                          )}
+
+                          {m.type === "audio" && (
+                            <div
+                              className={`flex items-center gap-1 text-[12px] mb-1 ${
+                                isOut ? "text-white/75" : "text-[#525252]"
+                              }`}
+                            >
+                              <Mic size={14} strokeWidth={1.5} />
+                              <span>Nota de voz transcrita</span>
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      {m.type === "audio" && (
-                        <div className="flex items-center gap-1 text-[12px] text-[#525252] mb-1">
-                          <Mic size={14} strokeWidth={1.5} />
-                          <span>Nota de voz transcrita</span>
-                        </div>
-                      )}
-
-                      <div className="whitespace-pre-wrap break-words">
-                        {m.transcript || m.body || "[Mensaje]"}
-                      </div>
-
-                      {m.interactive && Object.keys(m.interactive).length > 0 && (
-                        <div className="mt-1.5 pt-1.5 border-t border-[#E5E5E5]/30 text-[12px] opacity-90">
-                          Interactivo: {JSON.stringify(m.interactive)}
-                        </div>
-                      )}
-
-                      <div className="mt-1 flex items-center justify-end gap-1.5 text-[12px] opacity-75 tabular-nums">
-                        <span>{formatDateTimeColombia(m.created_at)}</span>
-                        {isOut && m.status === "sent" && <Check size={14} strokeWidth={1.5} />}
-                        {isOut && (m.status === "delivered" || m.status === "read") && (
-                          <CheckCheck size={14} strokeWidth={1.5} />
-                        )}
-                        {isOut && m.status === "failed" && (
-                          <span className="inline-flex items-center gap-0.5 text-[#B91C1C]">
-                            <AlertCircle size={14} strokeWidth={1.5} />
-                            <span>{m.error_code || "Error"}</span>
-                          </span>
-                        )}
-                      </div>
+                      <InteractivePreview
+                        body={m.body}
+                        transcript={m.transcript}
+                        interactive={m.interactive}
+                        isOut={isOut}
+                        hasHeader={hasHeader}
+                        meta={
+                          <div className="flex items-center justify-end gap-1.5 text-[12px] opacity-75 tabular-nums">
+                            <span>{formatDateTimeColombia(m.created_at)}</span>
+                            {isOut && m.status === "sent" && <Check size={14} strokeWidth={1.5} />}
+                            {isOut && (m.status === "delivered" || m.status === "read") && (
+                              <CheckCheck size={14} strokeWidth={1.5} />
+                            )}
+                            {isOut && m.status === "failed" && (
+                              <AlertCircle size={14} strokeWidth={1.5} aria-hidden="true" />
+                            )}
+                          </div>
+                        }
+                      />
                     </div>
+
+                    {isOut && m.status === "failed" && errorDetail && (
+                      <div className="mt-1 flex items-center justify-end gap-2 text-[12px]">
+                        <div className="relative group inline-flex items-center">
+                          <button
+                            type="button"
+                            title={errorDetail}
+                            aria-describedby={`msg-err-${m.id}`}
+                            className="inline-flex items-center gap-1 text-[#B91C1C] focus:outline-none focus:underline"
+                          >
+                            <AlertCircle size={14} strokeWidth={1.5} />
+                            <span>{m.error_code ? `Error ${m.error_code}` : "No enviado"}</span>
+                          </button>
+                          <span
+                            id={`msg-err-${m.id}`}
+                            role="tooltip"
+                            className="pointer-events-none hidden group-hover:block group-focus-within:block absolute bottom-full right-0 mb-1.5 z-20 w-72 max-w-[75vw] rounded-[6px] border border-[#E5E5E5] bg-white px-2.5 py-2 text-[12px] text-[#0A0A0A] shadow-sm whitespace-pre-wrap break-words text-left"
+                          >
+                            {errorDetail}
+                          </span>
+                        </div>
+
+                        {windowOpen && (
+                          <button
+                            type="button"
+                            disabled={retryingMessageId === m.id || sending}
+                            onClick={() => void handleRetryMessage(m)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[12px] font-medium text-[#0A0A0A] bg-white border border-[#E5E5E5] rounded-[4px] hover:border-[#0A0A0A] disabled:opacity-40"
+                          >
+                            <RotateCcw size={14} strokeWidth={1.5} />
+                            <span>{retryingMessageId === m.id ? "Reenviando..." : "Reintentar"}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

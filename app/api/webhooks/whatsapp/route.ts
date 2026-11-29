@@ -665,10 +665,12 @@ export async function processWebhookPayload(
 
                 // Confirmación única corta sin insistir
                 let sentId: string | null = null;
+                let sendError: string | null = null;
                 try {
                   const res = await sendToContact(contactId, OPT_OUT_CONFIRMATION_MESSAGE);
                   sentId = res.messageId;
                 } catch (err) {
+                  sendError = formatError(err);
                   logError("opt_out_confirmation_send", err, { contactId });
                 }
 
@@ -681,6 +683,7 @@ export async function processWebhookPayload(
                   type: "text",
                   body: OPT_OUT_CONFIRMATION_MESSAGE,
                   status: sentId ? "sent" : "failed",
+                  error: sendError,
                 });
                 return;
               }
@@ -724,12 +727,14 @@ export async function processWebhookPayload(
 
                   if (outcome.handledDirectly && outcome.replyText) {
                     let sentId: string | null = null;
+                    let sendError: string | null = null;
                     try {
                       const res = outcome.interactivePayload
                         ? await sendToContact(contactId, outcome.interactivePayload)
                         : await sendToContact(contactId, outcome.replyText);
                       sentId = res.messageId;
                     } catch (err) {
+                      sendError = formatError(err);
                       logError("button_action_send", err, { contactId, conversationId });
                     }
 
@@ -743,6 +748,7 @@ export async function processWebhookPayload(
                       body: outcome.replyText,
                       interactive: (outcome.interactivePayload as unknown as Json) || null,
                       status: sentId ? "sent" : "failed",
+                      error: sendError,
                     });
 
                     await supabase
@@ -791,12 +797,14 @@ export async function processWebhookPayload(
 
                 // Modo automático: enviar por WhatsApp
                 let replyMessageId: string | null = null;
+                let sendError: string | null = null;
                 try {
                   const sent = agentRes.interactivePayload
                     ? await sendToContact(contactId, agentRes.interactivePayload)
                     : await sendToContact(contactId, agentRes.reply);
                   replyMessageId = sent.messageId;
                 } catch (sendErr) {
+                  sendError = formatError(sendErr);
                   logError("whatsapp_send", sendErr, { conversationId, contactId });
                 }
 
@@ -810,6 +818,7 @@ export async function processWebhookPayload(
                   body: agentRes.reply,
                   interactive: (agentRes.interactivePayload as unknown as Json) || null,
                   status: replyMessageId ? "sent" : "failed",
+                  error: sendError,
                 });
 
                 await supabase

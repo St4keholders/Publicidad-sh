@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import {
   ChatGeneralWorkspace,
@@ -9,13 +10,9 @@ import {
 } from "@/components/dashboard/chat/ChatGeneralWorkspace";
 import type { BrandKey } from "@/components/ui/BrandBadge";
 
-async function ChatLoader({
-  searchParamsPromise,
-}: {
-  searchParamsPromise: Promise<Record<string, string | string[] | undefined>>;
-}) {
-  const sp = await searchParamsPromise;
+async function loadChatData(sp: Record<string, string | string[] | undefined>) {
   const admin = createAdminClient();
+  const initialNowMs = Date.now();
 
   const [brandsRes, campsRes, templatesRes, convsRes, draftsRes] = await Promise.all([
     admin.from("brands").select("id, key, name"),
@@ -56,6 +53,7 @@ async function ChatLoader({
         .select("*")
         .eq("conversation_id", initialSelected)
         .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
         .limit(200),
       selectedObj
         ? admin
@@ -75,15 +73,37 @@ async function ChatLoader({
     (a, b) => order.indexOf(a.key) - order.indexOf(b.key)
   );
 
+  return {
+    brands,
+    campaigns: campsRes.data || [],
+    approvedTemplates: (templatesRes.data || []) as ApprovedTemplateOption[],
+    conversations,
+    initialSelected,
+    initialMessages,
+    initialAppointments,
+    initialNowMs,
+  };
+}
+
+async function ChatLoader({
+  searchParamsPromise,
+}: {
+  searchParamsPromise: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  await connection();
+  const sp = await searchParamsPromise;
+  const data = await loadChatData(sp);
+
   return (
     <ChatGeneralWorkspace
-      brands={brands}
-      campaigns={campsRes.data || []}
-      approvedTemplates={(templatesRes.data || []) as ApprovedTemplateOption[]}
-      initialConversations={conversations}
-      initialSelectedConversationId={initialSelected}
-      initialMessages={initialMessages}
-      initialAppointments={initialAppointments}
+      brands={data.brands}
+      campaigns={data.campaigns}
+      approvedTemplates={data.approvedTemplates}
+      initialConversations={data.conversations}
+      initialSelectedConversationId={data.initialSelected}
+      initialMessages={data.initialMessages}
+      initialAppointments={data.initialAppointments}
+      initialNowMs={data.initialNowMs}
     />
   );
 }

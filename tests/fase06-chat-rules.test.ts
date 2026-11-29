@@ -129,4 +129,82 @@ describe("Fase 06 · Ventana 24 h y modo sugerido (sin envío hasta aprobar)", (
     expect(sentMsg?.status).toBe("sent");
     expect(sentMsg?.wamid).toBeTruthy();
   });
+
+  it("permite reintentar un mensaje interactivo fallido dentro de 24 h y lo rechaza fuera de 24 h", async () => {
+    const supabase = createAdminClient();
+    const phone = `TEST-F06-RETRY-${Date.now()}`;
+    const { data: contact } = await supabase
+      .from("contacts")
+      .insert({ wa_id: phone, phone, first_name: "Retry Test" })
+      .select("id")
+      .single();
+    createdContactIds.push(contact!.id);
+
+    const recentInbound = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const { data: conv } = await supabase
+      .from("conversations")
+      .insert({ contact_id: contact!.id, last_inbound_at: recentInbound })
+      .select("id")
+      .single();
+
+    const interactivePayload = {
+      type: "interactive_buttons",
+      text: "¿Sobre cuál marca te gustaría hablar?",
+      buttons: [
+        { id: "select_brand:mirentaya", title: "Mirentaya" },
+        { id: "select_brand:lecta", title: "LECTA" },
+      ],
+    };
+
+    const { data: failedMsg } = await supabase
+      .from("messages")
+      .insert({
+        conversation_id: conv!.id,
+        direction: "out",
+        sender: "bot",
+        type: "interactive",
+        body: interactivePayload.text,
+        interactive: interactivePayload,
+        status: "failed",
+        error: "Error temporal de red",
+      })
+      .select("id")
+      .single();
+
+    // 1. Dentro de 24 h -> reenvía el mismo contenido y devuelve 200
+    const retryOkReq = new NextRequest(`http://localhost:3000/api/chat/${conv!.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "retry", messageId: failedMsg!.id }),
+    });
+    const retryOkRes = await sendChatMsg(retryOkReq, {
+      params: Promise.resolve({ conversationId: conv!.id }),
+    });
+    expect(retryOkRes.status).toBe(200);
+    const retryOkJson = (await retryOkRes.json()) as {
+      ok?: boolean;
+      message?: { status: string; type: string; body: string; wamid: string | null };
+    };
+    expect(retryOkJson.ok).toBe(true);
+    expect(retryOkJson.message?.status).toBe("sent");
+    expect(retryOkJson.message?.type).toBe("interactive");
+    expect(retryOkJson.message?.body).toBe(interactivePayload.text);
+    expect(retryOkJson.message?.wamid).toBeTruthy();
+
+    // 2. Fuera de 24 h -> rechaza el reintento con 400
+    await supabase
+      .from("conversations")
+      .update({ last_inbound_at: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString() })
+      .eq("id", conv!.id);
+
+    const retryExpiredReq = new NextRequest(`http://localhost:3000/api/chat/${conv!.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "retry", messageId: failedMsg!.id }),
+    });
+    const retryExpiredRes = await sendChatMsg(retryExpiredReq, {
+      params: Promise.resolve({ conversationId: conv!.id }),
+    });
+    expect(retryExpiredRes.status).toBe(400);
+  });
 });

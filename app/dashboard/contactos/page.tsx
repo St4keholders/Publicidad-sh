@@ -1,10 +1,12 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { queryContactsFiltered } from "@/lib/contacts/query";
 import { ContactsContainer } from "@/components/dashboard/contactos/ContactsContainer";
 import type { BrandKey } from "@/components/ui/BrandBadge";
 
 async function ContactsLoader() {
+  await connection();
   const admin = createAdminClient();
   const [brandsRes, fieldsRes, initial] = await Promise.all([
     admin.from("brands").select("id, key, name"),
