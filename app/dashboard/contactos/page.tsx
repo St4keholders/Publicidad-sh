@@ -1,8 +1,39 @@
+import { Suspense } from "react";
+import { createAdminClient } from "@/lib/supabase/server";
+import { queryContactsFiltered } from "@/lib/contacts/query";
+import { ContactsContainer } from "@/components/dashboard/contactos/ContactsContainer";
+import type { BrandKey } from "@/components/ui/BrandBadge";
+
+async function ContactsLoader() {
+  const admin = createAdminClient();
+  const [brandsRes, fieldsRes, initial] = await Promise.all([
+    admin.from("brands").select("id, key, name"),
+    admin.from("contact_fields").select("id, key, label, type").order("label"),
+    queryContactsFiltered(admin, { page: 1, pageSize: 25 }),
+  ]);
+
+  const order: BrandKey[] = ["mirentaya", "11diez", "lecta"];
+  const brands = ((brandsRes.data || []) as Array<{ id: string; key: BrandKey; name: string }>).sort(
+    (a, b) => order.indexOf(a.key) - order.indexOf(b.key)
+  );
+
+  return (
+    <ContactsContainer
+      brands={brands}
+      contactFields={fieldsRes.data || []}
+      initialItems={initial.items}
+      initialTotal={initial.total}
+      pageSize={25}
+    />
+  );
+}
+
 export default function ContactosPage() {
   return (
-    <div className="p-6">
-      <h1 className="text-[20px] font-semibold text-[#0A0A0A]">Contactos</h1>
-      <p className="text-[13px] text-[#525252] mt-1">Base de datos con etiquetas por marca.</p>
-    </div>
+    <Suspense
+      fallback={<div className="p-6 text-[13px] text-[#525252]">Cargando contactos...</div>}
+    >
+      <ContactsLoader />
+    </Suspense>
   );
 }
