@@ -1,0 +1,176 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database, Json } from "@/lib/database.types";
+import { getConfig } from "@/lib/config";
+
+export interface TimelineEntry {
+  at: string;
+  event: string;
+  detail: string;
+}
+
+export async function appendCampaignTimeline(
+  supabase: SupabaseClient<Database>,
+  campaignId: string,
+  event: string,
+  detail: string
+): Promise<void> {
+  const { data } = await supabase
+    .from("campaigns")
+    .select("timeline")
+    .eq("id", campaignId)
+    .maybeSingle();
+
+  const list = Array.isArray(data?.timeline) ? [...(data.timeline as unknown as TimelineEntry[])] : [];
+  list.push({ at: new Date().toISOString(), event, detail });
+
+  await supabase
+    .from("campaigns")
+    .update({ timeline: list as unknown as Json, updated_at: new Date().toISOString() })
+    .eq("id", campaignId);
+}
+
+/**
+ * Pausa automáticamente TODAS las campañas en ejecución (§6.4 y §6.5).
+ */
+export async function autoPauseAllRunningCampaigns(
+  supabase: SupabaseClient<Database>,
+  reason: string
+): Promise<number> {
+  const { data: running } = await supabase
+    .from("campaigns")
+    .select("id, timeline")
+    .eq("status", "running");
+
+  if (!running || running.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  for (const camp of running) {
+    const timeline = Array.isArray(camp.timeline)
+      ? [...(camp.timeline as unknown as TimelineEntry[])]
+      : [];
+    timeline.push({ at: now, event: "auto_paused", detail: reason });
+
+    await supabase
+      .from("campaigns")
+      .update({
+        status: "auto_paused",
+        pause_reason: reason,
+        timeline: timeline as unknown as Json,
+        updated_at: now,
+      })
+      .eq("id", camp.id);
+  }
+
+  return running.length;
+}
+
+/**
+ * Pausa automáticamente las campañas running que usen una plantilla específica (§6.5).
+ */
+export async function autoPauseCampaignsByTemplate(
+  supabase: SupabaseClient<Database>,
+  templateId: string,
+  reason: string
+): Promise<number> {
+  const { data: running } = await supabase
+    .from("campaigns")
+    .select("id, timeline")
+    .eq("status", "running")
+    .eq("template_id", templateId);
+
+  if (!running || running.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  for (const camp of running) {
+    const timeline = Array.isArray(camp.timeline)
+      ? [...(camp.timeline as unknown as TimelineEntry[])]
+      : [];
+    timeline.push({ at: now, event: "auto_paused", detail: reason });
+
+    await supabase
+      .from("campaigns")
+      .update({
+        status: "auto_paused",
+        pause_reason: reason,
+        timeline: timeline as unknown as Json,
+        updated_at: now,
+      })
+      .eq("id", camp.id);
+  }
+
+  return running.length;
+}
+
+/**
+ * Evalúa las tasas de bajas ("No me interesa"/opt-out) y fallos de una campaña (§6.5).
+ * Evalúa bajas desde 30 entregados.
+ */
+export async function checkCampaignHealthAndAutopause(
+  supabase: SupabaseClient<Database>,
+  campaignId: string
+): Promise<{ paused: boolean; reason?: string }> {
+  const config = getConfig();
+  const { data: camp } = await supabase
+    .from("campaigns")
+    .select("id, status, timeline")
+    .eq("id", campaignId)
+    .maybeSingle();
+
+  if (!camp || camp.status !== "running") {
+    return { paused: false };
+  }
+
+  const { data: recipients } = await supabase
+    .from("campaign_recipients")
+    .select("status, lead_status")
+    .eq("campaign_id", campaignId);
+
+  if (!recipients || recipients.length === 0) return { paused: false };
+
+  const deliveredCount = recipients.filter((r) =>
+    ["delivered", "read", "replied"].includes(r.status)
+  ).length;
+  const attemptedCount = recipients.filter((r) =>
+    ["sent", "delivered", "read", "replied", "failed"].includes(r.status)
+  ).length;
+  const failedCount = recipients.filter((r) => r.status === "failed").length;
+  const optOutCount = recipients.filter(
+    (r) => r.lead_status === "no_contactar" || r.lead_status === "no_interesado"
+  ).length;
+
+  let reason: string | undefined;
+
+  if (deliveredCount >= 30) {
+    const optOutRate = optOutCount / deliveredCount;
+    if (optOutRate > config.CAMPAIGN_AUTOPAUSE_OPTOUT_RATE) {
+      reason = `Tasa de bajas/no me interesa (${(optOutRate * 100).toFixed(1)}%) superó el umbral permitido (${(config.CAMPAIGN_AUTOPAUSE_OPTOUT_RATE * 100).toFixed(1)}%).`;
+    }
+  }
+
+  if (!reason && attemptedCount >= 30) {
+    const failRate = failedCount / attemptedCount;
+    if (failRate > config.CAMPAIGN_AUTOPAUSE_FAIL_RATE) {
+      reason = `Tasa de fallidos (${(failRate * 100).toFixed(1)}%) superó el umbral permitido (${(config.CAMPAIGN_AUTOPAUSE_FAIL_RATE * 100).toFixed(1)}%).`;
+    }
+  }
+
+  if (!reason) return { paused: false };
+
+  const now = new Date().toISOString();
+  const timeline = Array.isArray(camp.timeline)
+    ? [...(camp.timeline as unknown as TimelineEntry[])]
+    : [];
+  timeline.push({ at: now, event: "auto_paused", detail: reason });
+
+  await supabase
+    .from("campaigns")
+    .update({
+      status: "auto_paused",
+      pause_reason: reason,
+      timeline: timeline as unknown as Json,
+      updated_at: now,
+    })
+    .eq("id", campaignId);
+
+  return { paused: true, reason };
+}
