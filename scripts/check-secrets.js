@@ -8,6 +8,7 @@ const { execSync } = require("child_process");
 
 const NON_SECRET_KEYS = new Set([
   "GRAPH_API_VERSION",
+  "WHATSAPP_MARKETING_API_MODE",
   "OPENAI_MODEL",
   "OPENAI_TRANSCRIBE_MODEL",
   "GOOGLE_CALENDAR_ID",

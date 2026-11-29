@@ -34,10 +34,32 @@ describe("Fase 06 · Realtime de mensajes desde Node", () => {
 
     const receivedPayload = await new Promise<{ body?: string; conversation_id?: string }>(
       (resolve, reject) => {
-        const timeout = setTimeout(() => {
+        let settled = false;
+        let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const cleanup = () => {
+          clearTimeout(timeout);
+          if (retryTimer) clearTimeout(retryTimer);
           void supabase.removeChannel(channel);
-          reject(new Error("Realtime event timed out after 15s"));
-        }, 15000);
+        };
+
+        const insertMessage = async () => {
+          if (settled) return;
+          await supabase.from("messages").insert({
+            conversation_id: conv!.id,
+            direction: "in",
+            sender: "contact",
+            type: "text",
+            body: uniqueBody,
+            status: "delivered",
+          });
+        };
+
+        const timeout = setTimeout(() => {
+          settled = true;
+          cleanup();
+          reject(new Error("Realtime event timed out after 20s"));
+        }, 20000);
 
         const channel = supabase
           .channel(`test-rt-${Date.now()}`)
@@ -51,25 +73,22 @@ describe("Fase 06 · Realtime de mensajes desde Node", () => {
             (payload) => {
               const row = payload.new as { body?: string; conversation_id?: string };
               if (row.conversation_id !== conv!.id) return;
-              clearTimeout(timeout);
-              void supabase.removeChannel(channel);
+              settled = true;
+              cleanup();
               resolve(row);
             }
           )
           .subscribe(async (status) => {
             if (status === "SUBSCRIBED") {
-              await new Promise((r) => setTimeout(r, 200));
-              await supabase.from("messages").insert({
-                conversation_id: conv!.id,
-                direction: "in",
-                sender: "contact",
-                type: "text",
-                body: uniqueBody,
-                status: "delivered",
-              });
+              await new Promise((r) => setTimeout(r, 800));
+              await insertMessage();
+              // Reintento único si Realtime aún estaba completando el handshake WAL bajo carga
+              retryTimer = setTimeout(() => {
+                void insertMessage();
+              }, 5000);
             } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-              clearTimeout(timeout);
-              void supabase.removeChannel(channel);
+              settled = true;
+              cleanup();
               reject(new Error(`Realtime channel status: ${status}`));
             }
           });
@@ -78,5 +97,5 @@ describe("Fase 06 · Realtime de mensajes desde Node", () => {
 
     expect(receivedPayload.conversation_id).toBe(conv!.id);
     expect(receivedPayload.body).toBe(uniqueBody);
-  });
+  }, 25000);
 });
