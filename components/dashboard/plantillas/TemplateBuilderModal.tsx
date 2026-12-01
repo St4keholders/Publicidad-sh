@@ -6,6 +6,7 @@ import {
   extractTemplateVariables,
   groupTemplateButtons,
   slugifyTemplateName,
+  slugifyTemplateNameWhileTyping,
   validateTemplateForMeta,
   type TemplateButton,
   type TemplateCategory,
@@ -504,7 +505,8 @@ export function TemplateBuilderModal({
                       id="template_name"
                       type="text"
                       value={name}
-                      onChange={(e) => setName(slugifyTemplateName(e.target.value))}
+                      onChange={(e) => setName(slugifyTemplateNameWhileTyping(e.target.value))}
+                      onBlur={() => setName((current) => slugifyTemplateName(current))}
                       placeholder={`${selectedBrand?.key || "marca"}_campana_octubre`}
                       className="w-full h-9 px-3 text-[13px] border border-[#E5E5E5] rounded-[6px]"
                     />

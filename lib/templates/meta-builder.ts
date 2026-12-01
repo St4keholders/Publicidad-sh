@@ -58,6 +58,21 @@ export interface ChecklistRuleResult {
   detail?: string;
 }
 
+/**
+ * Versión para usar mientras el usuario escribe: no quita el "_" del final,
+ * para que se pueda escribir "marca_" y seguir con la siguiente palabra.
+ * Antes de guardar o enviar se aplica slugifyTemplateName completo.
+ */
+export function slugifyTemplateNameWhileTyping(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+/, "")
+    .slice(0, 64);
+}
+
 export function slugifyTemplateName(raw: string): string {
   return raw
     .normalize("NFD")
@@ -121,9 +136,14 @@ export function validateTemplateForMeta(input: TemplateDraftInput): {
   });
 
   // 2. Marca nombrada en el encabezado o primera línea del cuerpo (§6.7)
-  const headerText = input.header.type === "text" ? (input.header.text || "").toLowerCase() : "";
-  const firstLine = (input.body || "").split(/\r?\n/)[0]?.toLowerCase() || "";
-  const brandNamed = headerText.includes(brandLabel) || firstLine.includes(brandLabel);
+  // Se compara sin espacios, tildes ni mayúsculas: "Mi Renta Ya", "MiRentaYa" y "Mirentaya" cuentan igual.
+  const normalizeBrandText = (value: string) =>
+    value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const brandKeyText = normalizeBrandText(brandLabel);
+  const headerText = input.header.type === "text" ? normalizeBrandText(input.header.text || "") : "";
+  const firstLine = normalizeBrandText((input.body || "").split(/\r?\n/)[0] || "");
+  const brandNamed =
+    brandKeyText.length > 0 && (headerText.includes(brandKeyText) || firstLine.includes(brandKeyText));
   checks.push({
     id: "brand_named_at_start",
     label: `Marca (${getBrandLabel(input.brandKey)}) nombrada en encabezado o primera línea`,
