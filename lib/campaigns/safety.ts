@@ -101,6 +101,8 @@ export async function autoPauseCampaignsByTemplate(
   return running.length;
 }
 
+export const NEUTRAL_FAILURE_CODES = new Set(["131049", "131026"]);
+
 /**
  * Evalúa las tasas de bajas ("No me interesa"/opt-out) y fallos de una campaña (§6.5).
  * Evalúa bajas desde 30 entregados.
@@ -122,18 +124,23 @@ export async function checkCampaignHealthAndAutopause(
 
   const { data: recipients } = await supabase
     .from("campaign_recipients")
-    .select("status, lead_status")
+    .select("status, lead_status, error_code")
     .eq("campaign_id", campaignId);
 
   if (!recipients || recipients.length === 0) return { paused: false };
 
+  // 131049 (Meta limita el marketing que recibe esa persona) y 131026 (el número no puede recibir)
+  // no indican quejas ni bloqueos: no cuentan para la tasa de fallidos.
+  const isNeutralFailure = (r: { status: string; error_code: string | null }) =>
+    r.status === "failed" && NEUTRAL_FAILURE_CODES.has(String(r.error_code ?? ""));
+
   const deliveredCount = recipients.filter((r) =>
     ["delivered", "read", "replied"].includes(r.status)
   ).length;
-  const attemptedCount = recipients.filter((r) =>
-    ["sent", "delivered", "read", "replied", "failed"].includes(r.status)
+  const attemptedCount = recipients.filter(
+    (r) => ["sent", "delivered", "read", "replied", "failed"].includes(r.status) && !isNeutralFailure(r)
   ).length;
-  const failedCount = recipients.filter((r) => r.status === "failed").length;
+  const failedCount = recipients.filter((r) => r.status === "failed" && !isNeutralFailure(r)).length;
   const optOutCount = recipients.filter(
     (r) => r.lead_status === "no_contactar" || r.lead_status === "no_interesado"
   ).length;
