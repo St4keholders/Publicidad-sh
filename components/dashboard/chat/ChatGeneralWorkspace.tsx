@@ -1060,6 +1060,13 @@ export function ChatGeneralWorkspace({
                     plantilla aprobada por Meta para reabrir la conversación.
                   </div>
                   <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      disabled
+                      aria-label="Responder al contacto"
+                      placeholder="Bloqueado fuera de ventana de 24 h"
+                      className="hidden"
+                    />
                     <select
                       aria-label="Seleccionar plantilla aprobada"
                       value={selectedTemplateId}
