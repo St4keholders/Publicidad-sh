@@ -297,6 +297,25 @@ export function ChatGeneralWorkspace({
     []
   );
 
+  const [clearingChat, setClearingChat] = useState(false);
+
+  const handleClearChat = async (convId: string) => {
+    const ok = window.confirm(
+      "¿Borrar todos los mensajes de este chat? El agente olvidará la conversación y empezará de cero. El contacto, sus citas y sus campañas se conservan."
+    );
+    if (!ok) return;
+    setClearingChat(true);
+    try {
+      const res = await fetch(`/api/chat/${convId}`, { method: "DELETE" });
+      if (res.ok) {
+        await Promise.all([loadThread(convId), loadInbox()]);
+      }
+    } finally {
+      setClearingChat(false);
+    }
+  };
+
+
   // Suscripción Supabase Realtime creada una sola vez al montar + debounce 300 ms + reconexión backoff + respaldo 15 s
   useEffect(() => {
     if (disableRealtime || typeof window === "undefined") return;
@@ -779,9 +798,21 @@ export function ChatGeneralWorkspace({
                 </div>
               </div>
 
-              <StatusBadge tone={windowOpen ? "green" : "amber"}>
-                {windowOpen ? "Ventana 24 h abierta" : "Ventana 24 h cerrada"}
-              </StatusBadge>
+              <div className="flex items-center gap-2">
+                <StatusBadge tone={windowOpen ? "green" : "amber"}>
+                  {windowOpen ? "Ventana 24 h abierta" : "Ventana 24 h cerrada"}
+                </StatusBadge>
+                <button
+                  type="button"
+                  onClick={() => void handleClearChat(selectedConv.id)}
+                  disabled={clearingChat}
+                  title="Borra los mensajes para que el agente olvide esta conversación"
+                  className="h-7 px-2 inline-flex items-center gap-1.5 rounded-[6px] border border-[#E5E5E5] text-[12px] text-[#525252] hover:text-[#B91C1C] hover:border-[#B91C1C]/30 disabled:opacity-50"
+                >
+                  <Trash2 size={14} strokeWidth={1.5} />
+                  {clearingChat ? "Borrando…" : "Borrar chat"}
+                </button>
+              </div>
             </div>
 
             {/* Mensajes */}

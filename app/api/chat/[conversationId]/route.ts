@@ -104,3 +104,47 @@ export async function PATCH(
 
   return NextResponse.json({ ok: true });
 }
+
+/**
+ * Borra el historial del chat para que el agente olvide la conversación.
+ * Se conservan el contacto, sus citas y su historial de campañas.
+ */
+export async function DELETE(
+  _req: NextRequest,
+  ctx: { params: Promise<{ conversationId: string }> }
+) {
+  if (!(await ensureAuth())) {
+    return NextResponse.json({ error: "No autenticado" }, { status: 401 });
+  }
+
+  const { conversationId } = await ctx.params;
+  const admin = createAdminClient();
+
+  const { data: conv } = await admin
+    .from("conversations")
+    .select("id")
+    .eq("id", conversationId)
+    .maybeSingle();
+  if (!conv) {
+    return NextResponse.json({ error: "Conversación no encontrada" }, { status: 404 });
+  }
+
+  const { error: deleteError } = await admin.from("messages").delete().eq("conversation_id", conversationId);
+  if (deleteError) {
+    return NextResponse.json({ error: "No se pudo borrar el historial." }, { status: 500 });
+  }
+
+  await admin
+    .from("conversations")
+    .update({
+      summary: null,
+      active_brand_id: null,
+      active_campaign_id: null,
+      needs_human: false,
+      bot_paused_until: null,
+      unread_count: 0,
+    })
+    .eq("id", conversationId);
+
+  return NextResponse.json({ ok: true });
+}

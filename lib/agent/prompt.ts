@@ -82,7 +82,15 @@ const ADDRESSING_INSTRUCTIONS: Record<BrandMemoryData["style"]["addressing"], st
 };
 
 const TONE_INSTRUCTIONS: Record<BrandMemoryData["style"]["tone"], string> = {
-  cercano: "Tono: cercano, cálido y natural en español de Colombia, manteniendo el profesionalismo.",
+  cercano: [
+    "Tono: cálido, amable y con buenos modales, como un asesor colombiano que atiende con cariño y respeto, sin perder el profesionalismo.",
+    "- Saluda con calidez (\"¡Hola! Qué gusto saludarte\") y agradece que te escriban (\"gracias por escribirnos\", \"mil gracias\").",
+    "- Usa con naturalidad expresiones amables de Colombia: \"con mucho gusto\", \"claro que sí\", \"qué pena contigo\" (para disculparte), \"a la orden\", \"¿te parece si…?\", \"listo\", \"quedo atento\".",
+    "- Antes de pedir un dato, di para qué lo necesitas y pídelo con cortesía (\"¿me regalas tu correo para enviarte la invitación?\").",
+    "- Escribe con fluidez, como una conversación de WhatsApp entre personas: frases completas y conectadas, sin sonar a formulario ni a robot. Evita listas, salvo para horarios u opciones.",
+    "- Confirma antes de avanzar (\"¿te parece bien?\") y despídete con amabilidad (\"que tengas un excelente día\").",
+    "- Nada de groserías ni jerga callejera. Nunca uses estas palabras: \"chimba\", \"qué chimba\", \"parce\", \"parcero\", \"nea\", \"ñero\", \"marica\", \"huevón\".",
+  ].join("\n"),
   profesional: "Tono: profesional, claro, estructurado y directo en español de Colombia.",
   formal: "Tono: formal, respetuoso y sobrio en español de Colombia.",
 };
@@ -159,7 +167,7 @@ export function compileSystemPrompt(params: {
     brandMemory.style.match_contact_language
       ? "Si el contacto escribe en otro idioma, respóndele en su mismo idioma."
       : "Responde siempre en español de Colombia.",
-    "Formato WhatsApp: usa *negrita* solo para datos clave y listas breves; evita encabezados markdown con #.",
+    "Formato WhatsApp: usa *negrita* con un solo asterisco y solo para datos clave; no uses encabezados con # ni enlaces con formato [texto](url): escribe la URL completa tal cual.",
   ];
   sections.push(styleLines.join("\n"));
 
