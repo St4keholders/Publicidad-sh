@@ -36,7 +36,24 @@ afterAll(async () => {
   });
 });
 
-describe("Fase 05 · Dosificación, techo global, concurrencia cron, errores Meta, auto-pausa y botones", () => {
+/**
+ * Candado: estas pruebas ejecutan el cron y simulan errores de Meta (131048 pausa TODAS las
+ * campañas activas). Si la base tiene campañas reales activas o programadas, no se ejecutan,
+ * para no tocar envíos reales. Corren solo con la base sin campañas reales en curso.
+ */
+async function hasRealActiveCampaigns(): Promise<boolean> {
+  const { data } = await createAdminClient()
+    .from("campaigns")
+    .select("id, name")
+    .in("status", ["running", "scheduled", "paused", "auto_paused"]);
+  return (data || []).some((c) => !c.name.startsWith("[TEST]") && !c.name.startsWith("TEST-"));
+}
+const skipEngineTests = await hasRealActiveCampaigns();
+if (skipEngineTests) {
+  console.warn("[fase05] Omitidas: hay campañas reales activas en la base. No se simulan envíos ni errores de Meta.");
+}
+
+describe.skipIf(skipEngineTests)("Fase 05 · Dosificación, techo global, concurrencia cron, errores Meta, auto-pausa y botones", () => {
   it("campaña de 1.000 destinatarios a 100/día termina en 10 días hábiles, respetando ventana y festivos", () => {
     // 1.000 contactos a 100/día sin calentamiento -> 10 días hábiles exactos
     const est = estimateCampaignCompletion({
