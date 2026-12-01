@@ -1020,6 +1020,39 @@ export function ChatGeneralWorkspace({
                     <span>Enviar</span>
                   </button>
                 </form>
+              ) : null}
+              {windowOpen ? (
+                <details className="text-[12px] text-[#525252]">
+                  <summary className="cursor-pointer select-none">Enviar una plantilla aprobada</summary>
+                  <div className="pt-2">
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label="Seleccionar plantilla aprobada"
+                          value={selectedTemplateId}
+                          onChange={(e) => setSelectedTemplateId(e.target.value)}
+                          className="flex-1 h-9 px-3 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
+                        >
+                          {approvedTemplates.length === 0 ? (
+                            <option value="">No hay plantillas aprobadas</option>
+                          ) : (
+                            approvedTemplates.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={sending || !selectedTemplateId}
+                          onClick={() => void handleSendTemplate()}
+                          className="h-9 px-3 text-[13px] font-medium text-white bg-[#0A0A0A] rounded-[6px] disabled:opacity-40"
+                        >
+                          Enviar plantilla
+                        </button>
+                      </div>
+                  </div>
+                </details>
               ) : (
                 <div className="space-y-2">
                   <div className="text-[12px] text-[#B45309] bg-[#B45309]/5 border border-[#B45309]/20 rounded-[6px] px-3 py-2">
@@ -1027,13 +1060,6 @@ export function ChatGeneralWorkspace({
                     plantilla aprobada por Meta para reabrir la conversación.
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      disabled
-                      aria-label="Responder al contacto"
-                      placeholder="Bloqueado fuera de ventana de 24 h"
-                      className="hidden"
-                    />
                     <select
                       aria-label="Seleccionar plantilla aprobada"
                       value={selectedTemplateId}
