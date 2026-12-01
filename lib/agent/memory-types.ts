@@ -204,5 +204,15 @@ export function parseGeneralMemory(raw: unknown): GeneralMemoryData {
 
 export function parseBrandMemory(raw: unknown): BrandMemoryData {
   const res = brandMemorySchema.safeParse(raw ?? {});
-  return res.success ? res.data : brandMemorySchema.parse({});
+  if (res.success) return res.data;
+
+  // Si una sección no cumple el formato, se descarta solo esa sección (vuelve a su valor
+  // por defecto) y se conserva el resto de la memoria, en vez de perderla completa.
+  const invalidSections = Array.from(new Set(res.error.issues.map((i) => String(i.path[0] ?? ""))));
+  console.warn(JSON.stringify({ evt: "brand_memory_invalid_sections", sections: invalidSections }));
+  const cleaned: Record<string, unknown> =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
+  for (const section of invalidSections) delete cleaned[section];
+  const retry = brandMemorySchema.safeParse(cleaned);
+  return retry.success ? retry.data : brandMemorySchema.parse({});
 }

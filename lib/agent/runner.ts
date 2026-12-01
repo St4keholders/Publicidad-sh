@@ -1,3 +1,5 @@
+import { toWhatsAppText } from "@/lib/whatsapp/format";
+import { isTesterContact, startOfTodayBogota } from "@/lib/agent/testers";
 import OpenAI from "openai";
 import type {
   ChatCompletionMessageParam,
@@ -65,7 +67,8 @@ export interface ResolvedBrand {
 export async function resolveConversationBrand(
   supabase: SupabaseClient<Database>,
   conversationId: string,
-  contactId: string
+  contactId: string,
+  options?: { skipCampaign?: boolean }
 ): Promise<ResolvedBrand> {
   const [recentRecipientRes, convRes, contactBrandsRes, allBrandsRes] = await Promise.all([
     supabase
@@ -102,7 +105,7 @@ export async function resolveConversationBrand(
     agent_mode: "auto" | "suggest" | "off" | null;
   } | null;
 
-  if (recentCamp && brandsMap.has(recentCamp.brand_id)) {
+  if (!options?.skipCampaign && recentCamp && brandsMap.has(recentCamp.brand_id)) {
     const brand = brandsMap.get(recentCamp.brand_id)!;
     if (
       convRes.data?.active_brand_id !== brand.id ||
@@ -203,6 +206,29 @@ export async function runAgentConversation(
   now = new Date(),
   options?: { mockOpenAI?: boolean; supabase?: SupabaseClient<Database> }
 ): Promise<AgentRunResult> {
+  const result = await runAgentConversationCore(conversationId, contactId, now, options);
+  return formatAgentResultForWhatsApp(result);
+}
+
+/** Aplica el formato de WhatsApp al texto y a los mensajes interactivos antes de guardar y enviar. */
+export function formatAgentResultForWhatsApp(result: AgentRunResult): AgentRunResult {
+  const payload = result.interactivePayload as { text?: string } | null | undefined;
+  return {
+    ...result,
+    reply: toWhatsAppText(result.reply),
+    interactivePayload:
+      payload && typeof payload.text === "string"
+        ? ({ ...payload, text: toWhatsAppText(payload.text) } as AgentRunResult["interactivePayload"])
+        : result.interactivePayload,
+  };
+}
+
+async function runAgentConversationCore(
+  conversationId: string,
+  contactId: string,
+  now = new Date(),
+  options?: { mockOpenAI?: boolean; supabase?: SupabaseClient<Database> }
+): Promise<AgentRunResult> {
   const startTime = Date.now();
   const config = getConfig();
   const supabase = options?.supabase || createAdminClient();
@@ -223,7 +249,63 @@ export async function runAgentConversation(
     return { reply: "", toolCallsExecuted: [], latencyMs: Date.now() - startTime, skippedReason: "bot_paused_until" };
   }
 
-  const resolved = await resolveConversationBrand(supabase, conversationId, contactId);
+  // Equipo de pruebas: el primer mensaje de cada día (hora de Bogotá) reinicia la conversación
+  // y muestra los botones de las 3 marcas; el historial del agente solo incluye mensajes de hoy.
+  const { data: contactIdentity } = await supabase
+    .from("contacts")
+    .select("phone, wa_id")
+    .eq("id", contactId)
+    .maybeSingle();
+  const isTester = await isTesterContact(supabase, contactIdentity);
+  const testerDayStart = isTester ? startOfTodayBogota(now).toISOString() : null;
+
+  if (isTester && testerDayStart) {
+    const [{ count: botMessagesToday }, { data: lastInbound }] = await Promise.all([
+      supabase
+        .from("messages")
+        .select("id", { count: "exact", head: true })
+        .eq("conversation_id", conversationId)
+        .eq("direction", "out")
+        .gte("created_at", testerDayStart),
+      supabase
+        .from("messages")
+        .select("interactive")
+        .eq("conversation_id", conversationId)
+        .eq("direction", "in")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    const pickedBrandNow = JSON.stringify(lastInbound?.interactive ?? "").includes("select_brand:");
+
+    if (!botMessagesToday && !pickedBrandNow) {
+      await supabase
+        .from("conversations")
+        .update({ active_brand_id: null, active_campaign_id: null, summary: null })
+        .eq("id", conversationId);
+
+      const { data: allBrands } = await supabase.from("brands").select("key, name").order("name");
+      const askText =
+        "¡Hola! Qué gusto saludarte 😊 Soy Cosmo, del equipo de Stakeholders. ¿Sobre cuál de nuestras marcas te gustaría conversar hoy?";
+      const brandButtons = (allBrands || []).slice(0, 3).map((b) => ({
+        id: `select_brand:${b.key}`,
+        title: b.name.slice(0, 20),
+      }));
+      return {
+        reply: askText,
+        interactivePayload:
+          brandButtons.length > 0 ? { type: "interactive_buttons", text: askText, buttons: brandButtons } : null,
+        brandId: null,
+        brandKey: null,
+        toolCallsExecuted: [],
+        latencyMs: Date.now() - startTime,
+      };
+    }
+  }
+
+  const resolved = await resolveConversationBrand(supabase, conversationId, contactId, {
+    skipCampaign: isTester,
+  });
 
   // Si no hay marca activa y tiene varias marcas -> preguntar con botones (§7.5)
   if (!resolved.brand) {
@@ -232,7 +314,7 @@ export async function runAgentConversation(
       title: b.name.slice(0, 20),
     }));
     const askText =
-      "Hola, gracias por escribirnos a Stakeholders. ¿Sobre cuál de nuestras marcas te gustaría conversar?";
+      "¡Hola! Qué gusto saludarte 😊 Soy Cosmo, del equipo de Stakeholders. ¿Sobre cuál de nuestras marcas te gustaría conversar?";
 
     return {
       reply: askText,
@@ -330,6 +412,7 @@ export async function runAgentConversation(
       .select("sender, direction, body, transcript, suggested")
       .eq("conversation_id", conversationId)
       .eq("suggested", false)
+      .gte("created_at", testerDayStart ?? "1970-01-01T00:00:00Z")
       .order("created_at", { ascending: false })
       .limit(40),
   ]);
