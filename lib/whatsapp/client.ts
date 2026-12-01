@@ -1,6 +1,7 @@
 import { assertWhatsAppToken, getConfig } from "@/lib/config";
 import { withExponentialBackoff } from "@/lib/utils/retry";
 import { createAdminClient } from "@/lib/supabase/server";
+import { withTemplateMediaHeader } from "@/lib/templates/media-header";
 import type { Json } from "@/lib/database.types";
 
 export interface WhatsAppSendMessageResponse {
@@ -268,7 +269,14 @@ export async function sendToContact(
   }
 
   const { targetPayload, targetIdentifier } = buildTargetPayload(contact);
-  const requestBody = buildMessageRequestBody(targetPayload, message);
+  let outbound = message;
+  if (typeof message === "object" && message.type === "template" && message.templateName) {
+    outbound = {
+      ...message,
+      components: await withTemplateMediaHeader(supabase, message.templateName, message.components || []),
+    };
+  }
+  const requestBody = buildMessageRequestBody(targetPayload, outbound);
   const tag =
     typeof message === "object" && (message.type === "template" || message.templateName)
       ? "TEMPLATE"

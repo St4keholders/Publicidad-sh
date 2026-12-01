@@ -1,6 +1,8 @@
 import { assertWhatsAppToken, getConfig } from "@/lib/config";
 import { withExponentialBackoff } from "@/lib/utils/retry";
 import { sendToContact } from "@/lib/whatsapp/client";
+import { createAdminClient } from "@/lib/supabase/server";
+import { withTemplateMediaHeader } from "@/lib/templates/media-header";
 
 export interface SendMarketingTemplateParams {
   contactId: string;
@@ -50,6 +52,11 @@ export async function sendMarketingTemplate(
   }
 
   const token = assertWhatsAppToken(config);
+  const mmComponents = await withTemplateMediaHeader(
+    createAdminClient(),
+    params.templateName,
+    params.components || []
+  );
   const url = `https://graph.facebook.com/${config.GRAPH_API_VERSION}/${config.WHATSAPP_PHONE_NUMBER_ID}/marketing_messages`;
   const isBsuid = /^[A-Za-z]{2}\.[A-Za-z0-9_-]+$/.test(target) || !/^\+?\d+$/.test(target);
   const targetPayload = isBsuid ? { recipient: target } : { to: target.replace(/^\+/, "") };
@@ -70,7 +77,7 @@ export async function sendMarketingTemplate(
           template: {
             name: params.templateName,
             language: { code: params.languageCode || "es" },
-            components: params.components || [],
+            components: mmComponents,
           },
         }),
       });
