@@ -46,7 +46,7 @@ export interface CampaignDetailRecord {
   objective: string;
   status: "draft" | "scheduled" | "running" | "paused" | "auto_paused" | "completed" | "cancelled";
   pause_reason: string | null;
-  schedule: { mensajes_por_dia?: number };
+  schedule: { mensajes_por_dia?: number; optout_autopause?: boolean };
   timeline: TimelineEntry[];
   brands: { id: string; key: BrandKey; name: string } | null;
   templates: { id: string; name: string; body: string } | null;
@@ -129,6 +129,10 @@ export function CampaignDetailView({
           schedule: { ...prev.schedule, mensajes_por_dia: rateInput },
         }));
         setNotice(`Ritmo actualizado en caliente a ${rateInput} mensajes/día.`);
+      } else if (action === "update_optout_autopause") {
+        const enabled = extra?.enabled === true;
+        setCampaign((prev) => ({ ...prev, schedule: { ...prev.schedule, optout_autopause: enabled } }));
+        setNotice(enabled ? "Pausa por \"No me interesa\" activada." : "Pausa por \"No me interesa\" desactivada.");
       } else if (action === "retry_failed") {
         setNotice(`Se reencolaron ${data.requeued ?? 0} fallidos elegibles.`);
       } else if (action === "bulk_recipients") {
@@ -182,6 +186,21 @@ export function CampaignDetailView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label
+            className="flex items-center gap-2 border border-[#E5E5E5] rounded-[6px] px-2 py-1 bg-[#FAFAFA] text-[12px] text-[#525252] cursor-pointer"
+            title="Si está activo, la campaña se pausa cuando más del 3 % de los entregados (desde 50) oprime No me interesa."
+          >
+            <input
+              type="checkbox"
+              aria-label="Pausar por No me interesa"
+              checked={campaign.schedule?.optout_autopause === true}
+              disabled={busy}
+              onChange={(e) => void runAction("update_optout_autopause", { enabled: e.target.checked })}
+              className="accent-[#0A0A0A]"
+            />
+            Pausar por &quot;No me interesa&quot;
+          </label>
+
           {/* Editar ritmo en caliente */}
           <div className="flex items-center gap-1 border border-[#E5E5E5] rounded-[6px] px-2 py-1 bg-[#FAFAFA]">
             <span className="text-[12px] text-[#525252]">Ritmo:</span>

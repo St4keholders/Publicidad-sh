@@ -66,10 +66,12 @@ export async function PATCH(
       | "resume"
       | "cancel"
       | "update_rate"
+      | "update_optout_autopause"
       | "duplicate"
       | "retry_failed"
       | "bulk_recipients";
     mensajes_por_dia?: number;
+    enabled?: boolean;
     recipientIds?: string[];
     leadStatus?: string;
     handoffHuman?: boolean;
@@ -111,6 +113,24 @@ export async function PATCH(
       .eq("id", id);
     await appendCampaignTimeline(admin, id, "cancelled", "Campaña cancelada.");
     return NextResponse.json({ ok: true, status: "cancelled" });
+  }
+
+  if (body.action === "update_optout_autopause") {
+    const enabled = body.enabled === true;
+    const currentSchedule = (camp.schedule || {}) as Record<string, unknown>;
+    await admin
+      .from("campaigns")
+      .update({ schedule: { ...currentSchedule, optout_autopause: enabled } as Json, updated_at: now })
+      .eq("id", id);
+    await appendCampaignTimeline(
+      admin,
+      id,
+      "settings_changed",
+      enabled
+        ? "Pausa por \"No me interesa\" activada (umbral desde 50 entregados)."
+        : "Pausa por \"No me interesa\" desactivada."
+    );
+    return NextResponse.json({ ok: true, optout_autopause: enabled });
   }
 
   if (body.action === "update_rate") {

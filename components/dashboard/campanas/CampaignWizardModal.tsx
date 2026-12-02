@@ -95,6 +95,7 @@ export function CampaignWizardModal({
   const [sendDays, setSendDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
   const [speed, setSpeed] = useState<"soft" | "normal">("soft");
   const [warmupEnabled, setWarmupEnabled] = useState(true);
+  const [optoutAutopause, setOptoutAutopause] = useState(false);
 
   // Paso 5 · Respuestas y seguimiento
   const [buttonActions, setButtonActions] = useState<Record<string, string>>({});
@@ -222,6 +223,7 @@ export function CampaignWizardModal({
             send_days: sendDays,
             speed,
             warmup_enabled: warmupEnabled,
+            optout_autopause: optoutAutopause,
           },
           button_actions: buttonActions,
           variable_mapping: varMapping,
@@ -735,6 +737,23 @@ export function CampaignWizardModal({
                     type="checkbox"
                     checked={warmupEnabled}
                     onChange={(e) => setWarmupEnabled(e.target.checked)}
+                    className="accent-[#0A0A0A]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-3 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] cursor-pointer">
+                  <div>
+                    <div className="text-[13px] font-medium text-[#0A0A0A]">
+                      Pausar por &quot;No me interesa&quot; (opcional)
+                    </div>
+                    <div className="text-[12px] text-[#525252]">
+                      Pausa si más del 3 % de los entregados lo oprime, contando desde 50 entregados
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={optoutAutopause}
+                    onChange={(e) => setOptoutAutopause(e.target.checked)}
                     className="accent-[#0A0A0A]"
                   />
                 </label>

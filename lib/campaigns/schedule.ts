@@ -10,6 +10,8 @@ export interface CampaignScheduleConfig {
   send_days: number[];
   speed: "soft" | "normal";
   warmup_enabled: boolean;
+  /** Pausar la campaña si la tasa de "No me interesa"/bajas supera el umbral. Opcional; apagado por defecto. */
+  optout_autopause?: boolean;
 }
 
 export interface CampaignFollowupConfig {

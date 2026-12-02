@@ -101,6 +101,7 @@ export async function autoPauseCampaignsByTemplate(
   return running.length;
 }
 
+export const OPTOUT_MIN_DELIVERED = 50;
 export const NEUTRAL_FAILURE_CODES = new Set(["131049", "131026"]);
 
 /**
@@ -114,13 +115,15 @@ export async function checkCampaignHealthAndAutopause(
   const config = getConfig();
   const { data: camp } = await supabase
     .from("campaigns")
-    .select("id, status, timeline")
+    .select("id, status, timeline, schedule")
     .eq("id", campaignId)
     .maybeSingle();
 
   if (!camp || camp.status !== "running") {
     return { paused: false };
   }
+  const optoutAutopause =
+    ((camp.schedule || {}) as { optout_autopause?: boolean }).optout_autopause === true;
 
   const { data: recipients } = await supabase
     .from("campaign_recipients")
@@ -147,7 +150,7 @@ export async function checkCampaignHealthAndAutopause(
 
   let reason: string | undefined;
 
-  if (deliveredCount >= 30) {
+  if (optoutAutopause && deliveredCount >= OPTOUT_MIN_DELIVERED) {
     const optOutRate = optOutCount / deliveredCount;
     if (optOutRate > config.CAMPAIGN_AUTOPAUSE_OPTOUT_RATE) {
       reason = `Tasa de bajas/no me interesa (${(optOutRate * 100).toFixed(1)}%) superó el umbral permitido (${(config.CAMPAIGN_AUTOPAUSE_OPTOUT_RATE * 100).toFixed(1)}%).`;
