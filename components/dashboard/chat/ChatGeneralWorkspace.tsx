@@ -655,7 +655,7 @@ export function ChatGeneralWorkspace({
   ]);
 
   return (
-    <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-56px)] lg:h-[calc(100vh-56px)] lg:min-h-0 lg:overflow-hidden">
+    <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-1 lg:min-h-0 lg:overflow-hidden">
       {/* COLUMNA 1: Bandeja */}
       <aside className="lg:col-span-3 border-r border-[#E5E5E5] bg-white flex flex-col min-h-0">
         <div className="p-3 border-b border-[#E5E5E5] bg-[#FAFAFA] space-y-2">

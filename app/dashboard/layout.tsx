@@ -20,9 +20,9 @@ async function DashboardShell({ children }: { children: React.ReactNode }) {
   const isGlobalEnabled = setting ? Boolean(setting.value) : true;
 
   return (
-    <div className="min-h-screen bg-white flex">
+    <div className="h-screen overflow-hidden bg-white flex">
       <Sidebar userEmail={user?.email} />
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <header className="h-14 border-b border-[#E5E5E5] px-6 flex items-center justify-between bg-white shrink-0">
           <div className="flex items-center gap-2">
             <h2 className="text-[14px] font-semibold text-[#0A0A0A]">
@@ -34,7 +34,7 @@ async function DashboardShell({ children }: { children: React.ReactNode }) {
           </div>
           <GlobalBotToggle initialEnabled={isGlobalEnabled} />
         </header>
-        <main className="flex-1 flex flex-col min-h-0 bg-white">{children}</main>
+        <main className="flex-1 flex flex-col min-h-0 overflow-y-auto bg-white">{children}</main>
       </div>
     </div>
   );
