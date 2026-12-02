@@ -46,7 +46,15 @@ export interface CampaignDetailRecord {
   objective: string;
   status: "draft" | "scheduled" | "running" | "paused" | "auto_paused" | "completed" | "cancelled";
   pause_reason: string | null;
-  schedule: { mensajes_por_dia?: number; optout_autopause?: boolean };
+  schedule: {
+    mensajes_por_dia?: number;
+    porcentaje_diario?: number;
+    optout_autopause?: boolean;
+    window_start?: string;
+    window_end?: string;
+    start_at?: string | null;
+    send_days?: number[];
+  };
   timeline: TimelineEntry[];
   brands: { id: string; key: BrandKey; name: string } | null;
   templates: { id: string; name: string; body: string } | null;
@@ -58,6 +66,23 @@ interface CampaignDetailViewProps {
   recipients: CampaignRecipientRow[];
 }
 
+const STATUS_LABELS: Record<CampaignDetailRecord["status"], { label: string; tone: "neutral" | "green" | "amber" | "red" }> = {
+  draft: { label: "Borrador", tone: "neutral" },
+  scheduled: { label: "Programada", tone: "neutral" },
+  running: { label: "En curso", tone: "green" },
+  paused: { label: "Pausada", tone: "amber" },
+  auto_paused: { label: "Pausada automáticamente", tone: "red" },
+  completed: { label: "Completada", tone: "green" },
+  cancelled: { label: "Cancelada", tone: "neutral" },
+};
+
+function hhmmLabel(hhmm?: string): string {
+  if (!hhmm) return "";
+  const h = Number(hhmm.split(":")[0]);
+  if (h === 12) return "12:00 m.";
+  return h < 12 ? `${h}:00 a. m.` : `${h - 12}:00 p. m.`;
+}
+
 export function CampaignDetailView({
   campaign: initialCampaign,
   stats,
@@ -65,7 +90,19 @@ export function CampaignDetailView({
 }: CampaignDetailViewProps) {
   const [campaign, setCampaign] = useState(initialCampaign);
   const [recipients, setRecipients] = useState(initialRecipients);
-  const [rateInput, setRateInput] = useState(initialCampaign.schedule?.mensajes_por_dia || 100);
+  const totalRecipients = Math.max(
+    0,
+    (stats.total || 0) - ((stats.by_status || {}).excluded || 0)
+  );
+  const [rateInput, setRateInput] = useState(() => {
+    const sch = initialCampaign.schedule || {};
+    if (typeof sch.porcentaje_diario === "number") return sch.porcentaje_diario;
+    if (totalRecipients > 0 && sch.mensajes_por_dia) {
+      return Math.min(100, Math.max(1, Math.round((sch.mensajes_por_dia / totalRecipients) * 100)));
+    }
+    return 10;
+  });
+  const perDayPreview = Math.max(1, Math.ceil((totalRecipients * rateInput) / 100));
   const [statusFilter, setStatusFilter] = useState("all");
   const [leadFilter, setLeadFilter] = useState("all");
   const [buttonFilter, setButtonFilter] = useState("all");
@@ -126,9 +163,9 @@ export function CampaignDetailView({
       if (action === "update_rate") {
         setCampaign((prev) => ({
           ...prev,
-          schedule: { ...prev.schedule, mensajes_por_dia: rateInput },
+          schedule: { ...prev.schedule, porcentaje_diario: rateInput, mensajes_por_dia: perDayPreview },
         }));
-        setNotice(`Ritmo actualizado en caliente a ${rateInput} mensajes/día.`);
+        setNotice(`Ritmo actualizado: ${rateInput} % diario (unos ${perDayPreview} mensajes por día).`);
       } else if (action === "update_optout_autopause") {
         const enabled = extra?.enabled === true;
         setCampaign((prev) => ({ ...prev, schedule: { ...prev.schedule, optout_autopause: enabled } }));
@@ -166,20 +203,28 @@ export function CampaignDetailView({
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-[20px] font-semibold text-[#0A0A0A]">{campaign.name}</h1>
             {campaign.brands && <BrandBadge brand={campaign.brands.key} />}
-            <StatusBadge
-              tone={
-                campaign.status === "running" || campaign.status === "completed"
-                  ? "green"
-                  : campaign.status === "auto_paused"
-                    ? "red"
-                    : campaign.status === "paused"
-                      ? "amber"
-                      : "neutral"
-              }
-            >
-              {campaign.status}
+            <StatusBadge tone={STATUS_LABELS[campaign.status]?.tone || "neutral"}>
+              {STATUS_LABELS[campaign.status]?.label || campaign.status}
             </StatusBadge>
           </div>
+          <p className="text-[12px] text-[#525252] mt-1" data-testid="campaign-schedule-summary">
+            {typeof campaign.schedule?.porcentaje_diario === "number"
+              ? `${campaign.schedule.porcentaje_diario} % diario (unos ${perDayPreview} por día)`
+              : `${campaign.schedule?.mensajes_por_dia || 100} por día`}
+            {campaign.schedule?.window_start && campaign.schedule?.window_end
+              ? ` · de ${hhmmLabel(campaign.schedule.window_start)} a ${hhmmLabel(campaign.schedule.window_end)}`
+              : ""}
+            {campaign.status === "scheduled" && campaign.schedule?.start_at
+              ? ` · empieza el ${new Date(campaign.schedule.start_at).toLocaleString("es-CO", {
+                  timeZone: "America/Bogota",
+                  weekday: "long",
+                  day: "numeric",
+                  month: "long",
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}`
+              : ""}
+          </p>
           {campaign.pause_reason && (
             <p className="text-[13px] text-[#B91C1C] mt-1">{campaign.pause_reason}</p>
           )}
@@ -203,20 +248,21 @@ export function CampaignDetailView({
 
           {/* Editar ritmo en caliente */}
           <div className="flex items-center gap-1 border border-[#E5E5E5] rounded-[6px] px-2 py-1 bg-[#FAFAFA]">
-            <span className="text-[12px] text-[#525252]">Ritmo:</span>
+            <span className="text-[12px] text-[#525252]">% diario:</span>
             <input
               type="number"
               min={1}
-              max={2000}
-              aria-label="Editar mensajes por día"
+              max={100}
+              aria-label="Editar porcentaje diario"
               value={rateInput}
-              onChange={(e) => setRateInput(Number(e.target.value) || 50)}
-              className="w-16 h-7 px-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-[4px] tabular-nums"
+              onChange={(e) => setRateInput(Math.min(100, Math.max(1, Number(e.target.value) || 1)))}
+              className="w-14 h-7 px-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-[4px] tabular-nums"
             />
+            <span className="text-[11px] text-[#A3A3A3] tabular-nums">≈{perDayPreview}/día</span>
             <button
               type="button"
               disabled={busy}
-              onClick={() => void runAction("update_rate", { mensajes_por_dia: rateInput })}
+              onClick={() => void runAction("update_rate", { porcentaje_diario: rateInput })}
               className="h-7 px-2 text-[12px] font-medium text-white bg-[#0A0A0A] rounded-[4px]"
             >
               Aplicar

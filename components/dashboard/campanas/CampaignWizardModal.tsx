@@ -1,11 +1,15 @@
 "use client";
 
-import { useState, useMemo } from "react";
-import { X, Check, AlertCircle, Rocket, CalendarClock } from "lucide-react";
+import { useState, useMemo, useEffect, useRef } from "react";
+import { X, AlertCircle, Rocket, CalendarClock, ChevronDown } from "lucide-react";
 import type { BrandKey } from "@/components/ui/BrandBadge";
 import type { TemplateRecord } from "@/components/dashboard/plantillas/TemplateBuilderModal";
 import { TemplatePhonePreview } from "@/components/dashboard/plantillas/TemplatePhonePreview";
-import { estimateCampaignCompletion, type PrecheckResult } from "@/lib/campaigns/schedule";
+import {
+  dailyLimitFromPercent,
+  estimateCampaignCompletion,
+  type PrecheckResult,
+} from "@/lib/campaigns/schedule";
 import { formatEstimatedCost } from "@/lib/utils/format-colombia";
 import type { ContactFilters } from "@/lib/contacts/query";
 
@@ -37,14 +41,73 @@ interface CampaignWizardModalProps {
   onCreated: (campaignId: string) => void;
 }
 
+type Step = 1 | 2 | 3 | 4;
+
+const STEP_TITLES: Record<Step, { title: string; hint: string }> = {
+  1: { title: "Marca y nombre", hint: "Para qué marca es y qué buscas con la campaña." },
+  2: { title: "Contactos", hint: "A quién le llega. El sistema quita solo a quienes no se les debe escribir." },
+  3: { title: "Mensaje", hint: "La plantilla aprobada por Meta y qué hace el agente con cada botón." },
+  4: { title: "Envío", hint: "Cuántos por día, desde cuándo y en qué horario." },
+};
+
 const BUTTON_ACTION_OPTIONS = [
-  { value: "continue_objective", label: "Que el agente continúe con el objetivo" },
-  { value: "offer_slots", label: "Ofrecer horarios (lista de WhatsApp)" },
+  { value: "continue_objective", label: "El agente sigue la conversación" },
+  { value: "offer_slots", label: "Ofrecer horarios para cita o demo" },
   { value: "send_info", label: "Enviar información y seguir" },
   { value: "confirm_attendance", label: "Confirmar asistencia" },
   { value: "handoff_human", label: "Pasar a un asesor humano" },
-  { value: "opt_out", label: "Dar de baja" },
+  { value: "opt_out", label: "No volver a escribirle" },
 ];
+
+const EXCLUSION_LABELS: Record<string, string> = {
+  opted_out: "Pidieron no recibir más mensajes",
+  frecuencia_marketing: "Recibieron publicidad hace menos de 7 días",
+  en_otra_campana_activa: "Ya están en otra campaña activa",
+  telefono_fijo: "Número fijo (no tiene WhatsApp)",
+  telefono_invalido: "Número inválido",
+  duplicado_en_campana: "Repetidos",
+  no_encontrado: "Contacto no encontrado",
+};
+
+const PERCENT_PRESETS = [5, 10, 20, 30, 50, 100];
+const HOUR_MIN = 8;
+const HOUR_MAX = 18;
+const DAY_LABELS = [
+  { day: 1, label: "Lun" },
+  { day: 2, label: "Mar" },
+  { day: 3, label: "Mié" },
+  { day: 4, label: "Jue" },
+  { day: 5, label: "Vie" },
+  { day: 6, label: "Sáb" },
+];
+
+function hourLabel(h: number): string {
+  if (h === 12) return "12:00 m.";
+  return h < 12 ? `${h}:00 a. m.` : `${h - 12}:00 p. m.`;
+}
+
+function toHHMM(h: number): string {
+  return `${String(h).padStart(2, "0")}:00`;
+}
+
+/** Fecha de mañana en Bogotá (YYYY-MM-DD) para el selector de programación. */
+function tomorrowBogota(): string {
+  const now = new Date(Date.now() - 5 * 60 * 60 * 1000);
+  now.setUTCDate(now.getUTCDate() + 1);
+  return now.toISOString().slice(0, 10);
+}
+
+function formatStart(dateStr: string, hour: number): string {
+  const d = new Date(`${dateStr}T${toHHMM(hour)}:00-05:00`);
+  return d.toLocaleString("es-CO", {
+    timeZone: "America/Bogota",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
 
 export function CampaignWizardModal({
   brands,
@@ -61,16 +124,17 @@ export function CampaignWizardModal({
     (initialAudience?.brandKey && brands.find((b) => b.key === initialAudience.brandKey)) ||
     brands[0];
 
-  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [step, setStep] = useState<Step>(1);
+  const [openedAtMs] = useState(() => Date.now());
 
-  // Paso 1 · Datos
+  // 1 · Marca y nombre
   const [name, setName] = useState("");
   const [brandId, setBrandId] = useState(initialBrand?.id || "");
   const [objective, setObjective] = useState<"appointment" | "event_rsvp" | "qualify" | "info">(
     "appointment"
   );
 
-  // Paso 2 · Audiencia
+  // 2 · Contactos
   const [audienceMode, setAudienceMode] = useState<"ids" | "filter">(
     initialAudience?.mode || "filter"
   );
@@ -80,25 +144,22 @@ export function CampaignWizardModal({
   const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
   const [sampleContact, setSampleContact] = useState<Record<string, unknown> | null>(null);
 
-  // Paso 3 · Mensaje (solo APPROVED de esa marca)
+  // 3 · Mensaje
   const [templateId, setTemplateId] = useState("");
   const [varMapping, setVarMapping] = useState<Record<string, { field: string; fallback: string }>>(
     {}
   );
-
-  // Paso 4 · Ritmo y horario
-  const [dailyRate, setDailyRate] = useState(100);
-  const [startMode, setStartMode] = useState<"now" | "scheduled">("now");
-  const [startAt, setStartAt] = useState("");
-  const [windowStart, setWindowStart] = useState("08:00");
-  const [windowEnd, setWindowEnd] = useState("18:00");
-  const [sendDays, setSendDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
-  const [speed, setSpeed] = useState<"soft" | "normal">("soft");
-  const [warmupEnabled, setWarmupEnabled] = useState(true);
-  const [optoutAutopause, setOptoutAutopause] = useState(false);
-
-  // Paso 5 · Respuestas y seguimiento
   const [buttonActions, setButtonActions] = useState<Record<string, string>>({});
+
+  // 4 · Envío
+  const [percent, setPercent] = useState(10);
+  const [startMode, setStartMode] = useState<"now" | "scheduled">("now");
+  const [startDate, setStartDate] = useState(tomorrowBogota());
+  const [startHour, setStartHour] = useState(8);
+  const [fromHour, setFromHour] = useState(8);
+  const [toHour, setToHour] = useState(16);
+  const [sendDays, setSendDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
+  const [optoutAutopause, setOptoutAutopause] = useState(false);
   const [agentMode, setAgentMode] = useState<"auto" | "suggest" | "off">("auto");
   const [followupEnabled, setFollowupEnabled] = useState(false);
   const [followupTemplateId, setFollowupTemplateId] = useState("");
@@ -116,7 +177,6 @@ export function CampaignWizardModal({
     [templates, brandId]
   );
   const selectedTemplate = approvedTemplates.find((t) => t.id === templateId) || null;
-
   const quickReplyButtons = useMemo(
     () => (selectedTemplate?.buttons || []).filter((b) => b.type === "QUICK_REPLY"),
     [selectedTemplate]
@@ -153,7 +213,7 @@ export function CampaignWizardModal({
         error?: string;
       };
       if (!res.ok || !data.precheck) {
-        setError(data.error || "Error calculando audiencia.");
+        setError(data.error || "No se pudo calcular la audiencia.");
         return;
       }
       setPrecheck(data.precheck);
@@ -162,6 +222,17 @@ export function CampaignWizardModal({
       setLoading(false);
     }
   }
+
+  // Recontar automáticamente cuando cambian los filtros de audiencia (con una pequeña espera al escribir).
+  const precheckRef = useRef(runPrecheck);
+  useEffect(() => {
+    precheckRef.current = runPrecheck;
+  });
+  useEffect(() => {
+    if (step !== 2) return;
+    const t = setTimeout(() => void precheckRef.current(), 400);
+    return () => clearTimeout(t);
+  }, [audiencePayload, step]);
 
   function selectTemplate(tpl: TemplateRecord) {
     setTemplateId(tpl.id);
@@ -175,24 +246,41 @@ export function CampaignWizardModal({
     for (const b of tpl.buttons || []) {
       if (b.type === "QUICK_REPLY") {
         const lower = b.text.toLowerCase().trim();
-        nextActions[b.text] =
-          lower === "no me interesa" ? "opt_out" : "continue_objective";
+        nextActions[b.text] = lower === "no me interesa" ? "opt_out" : "continue_objective";
       }
     }
     setButtonActions(nextActions);
   }
 
-  const sendableCount = precheck?.sendableIds.length ?? (audienceMode === "ids" ? selectedContactIds.length : 0);
+  const sendableCount =
+    precheck?.sendableIds.length ?? (audienceMode === "ids" ? selectedContactIds.length : 0);
 
-  const estimate = useMemo(() => {
-    return estimateCampaignCompletion({
-      totalSendable: sendableCount,
-      dailyLimit: dailyRate,
-      sendDays,
-      startDate: startMode === "scheduled" && startAt ? new Date(startAt) : new Date(),
-      warmupEnabled,
-    });
-  }, [sendableCount, dailyRate, sendDays, startMode, startAt, warmupEnabled]);
+  // Cupo real: el % elegido, limitado por el 80 % del límite de Meta (compartido entre marcas).
+  const requestedPerDay = dailyLimitFromPercent(sendableCount, percent);
+  const metaSafeCap = Math.max(1, Math.floor(portfolioLimit * 0.8));
+  const perDay = Math.min(requestedPerDay, metaSafeCap);
+  const firstDayPerDay = Math.min(perDay, 50);
+
+  const startDateObj = useMemo(
+    () =>
+      startMode === "scheduled" && startDate
+        ? new Date(`${startDate}T${toHHMM(startHour)}:00-05:00`)
+        : new Date(openedAtMs),
+    [startMode, startDate, startHour, openedAtMs]
+  );
+
+  const estimate = useMemo(
+    () =>
+      estimateCampaignCompletion({
+        totalSendable: sendableCount,
+        dailyLimit: perDay,
+        sendDays,
+        startDate: startDateObj,
+        warmupEnabled: true,
+        windowEnd: toHHMM(toHour),
+      }),
+    [sendableCount, perDay, sendDays, startDateObj, toHour]
+  );
 
   const estimatedCost = formatEstimatedCost(
     sendableCount,
@@ -200,9 +288,28 @@ export function CampaignWizardModal({
     usdCopRate ?? undefined
   );
 
-  async function handleLaunch(mode: "scheduled" | "running") {
-    setLoading(true);
+  const scheduledInPast = startMode === "scheduled" && startDateObj.getTime() <= openedAtMs;
+  const todayBogota = new Date(openedAtMs - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  async function handleLaunch() {
     setError(null);
+    if (fromHour >= toHour) {
+      setError("La hora de fin del envío debe ser después de la hora de inicio.");
+      return;
+    }
+    if (sendDays.length === 0) {
+      setError("Elige al menos un día de envío.");
+      return;
+    }
+    if (startMode === "scheduled" && (!startDate || startDateObj.getTime() <= Date.now())) {
+      setError("La fecha programada debe ser en el futuro.");
+      return;
+    }
+    if (followupEnabled && !followupTemplateId) {
+      setError("Elige la plantilla del seguimiento o desactívalo.");
+      return;
+    }
+    setLoading(true);
     try {
       const res = await fetch("/api/campaigns", {
         method: "POST",
@@ -212,17 +319,18 @@ export function CampaignWizardModal({
           brand_id: brandId,
           objective,
           template_id: templateId,
-          launch_mode: mode,
+          launch_mode: "running",
           audience: audiencePayload,
           schedule: {
             start_mode: startMode,
-            start_at: startMode === "scheduled" && startAt ? new Date(startAt).toISOString() : null,
-            mensajes_por_dia: dailyRate,
-            window_start: windowStart,
-            window_end: windowEnd,
+            start_at: startMode === "scheduled" ? startDateObj.toISOString() : null,
+            porcentaje_diario: percent,
+            mensajes_por_dia: perDay,
+            window_start: toHHMM(fromHour),
+            window_end: toHHMM(toHour),
             send_days: sendDays,
-            speed,
-            warmup_enabled: warmupEnabled,
+            speed: "soft",
+            warmup_enabled: true,
             optout_autopause: optoutAutopause,
           },
           button_actions: buttonActions,
@@ -238,7 +346,7 @@ export function CampaignWizardModal({
       });
       const data = (await res.json()) as { ok?: boolean; id?: string; error?: string };
       if (!res.ok || !data.id) {
-        setError(data.error || "No se pudo lanzar la campaña.");
+        setError(data.error || "No se pudo crear la campaña.");
         return;
       }
       onCreated(data.id);
@@ -250,25 +358,30 @@ export function CampaignWizardModal({
 
   function handleNext() {
     setError(null);
-    if (step === 1 && !name.trim()) {
-      setError("Ingresa un nombre para la campaña.");
-      return;
-    }
     if (step === 1) {
+      if (!name.trim()) {
+        setError("Escribe un nombre para la campaña.");
+        return;
+      }
       setStep(2);
+      return;
+    }
+    if (step === 2) {
+      if (sendableCount === 0) {
+        setError("No hay contactos a los que se les pueda enviar. Revisa los filtros.");
+        return;
+      }
+      setStep(3);
+      return;
+    }
+    if (step === 3) {
+      if (!templateId) {
+        setError("Elige una plantilla aprobada por Meta.");
+        return;
+      }
+      setStep(4);
       void runPrecheck();
-      return;
     }
-    if (step === 3 && !templateId) {
-      setError("Selecciona una plantilla aprobada por Meta.");
-      return;
-    }
-    if (step === 5) {
-      setStep(6);
-      void runPrecheck();
-      return;
-    }
-    if (step < 6) setStep((s) => (s + 1) as 1 | 2 | 3 | 4 | 5 | 6);
   }
 
   const previewVars = useMemo(() => {
@@ -284,21 +397,27 @@ export function CampaignWizardModal({
               sampleContact.custom_fields !== null
             ? String((sampleContact.custom_fields as Record<string, unknown>)[fieldKey] ?? "")
             : "";
-      return {
-        ...v,
-        example: sampleVal.trim() || mapped?.fallback || v.example || "hola",
-      };
+      return { ...v, example: sampleVal.trim() || mapped?.fallback || v.example || "hola" };
     });
   }, [selectedTemplate, varMapping, sampleContact]);
 
-  const DAY_LABELS = [
-    { day: 1, label: "Lun" },
-    { day: 2, label: "Mar" },
-    { day: 3, label: "Mié" },
-    { day: 4, label: "Jue" },
-    { day: 5, label: "Vie" },
-    { day: 6, label: "Sáb" },
-  ];
+  const daysText =
+    sendDays.length === 6
+      ? "de lunes a sábado"
+      : sendDays.length === 5 && !sendDays.includes(6)
+        ? "de lunes a viernes"
+        : DAY_LABELS.filter((d) => sendDays.includes(d.day))
+            .map((d) => d.label)
+            .join(", ");
+
+  const card = (active: boolean) =>
+    `p-3 text-left text-[13px] rounded-[6px] border ${
+      active ? "border-[#0A0A0A] bg-[#FAFAFA] text-[#0A0A0A]" : "border-[#E5E5E5] bg-white text-[#525252]"
+    }`;
+  const pill = (active: boolean) =>
+    `h-9 px-3 text-[13px] font-medium rounded-[6px] border tabular-nums ${
+      active ? "bg-[#0A0A0A] text-white border-[#0A0A0A]" : "bg-white text-[#525252] border-[#E5E5E5]"
+    }`;
 
   return (
     <div
@@ -311,16 +430,17 @@ export function CampaignWizardModal({
         <div className="px-5 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
           <div>
             <h3 className="text-[14px] font-semibold text-[#0A0A0A]">
-              Nueva campaña · Paso {step} de 6
+              Nueva campaña · Paso {step} de 4 · {STEP_TITLES[step].title}
             </h3>
-            <p className="text-[12px] text-[#525252] mt-0.5">
-              {step === 1 && "Datos generales: nombre, marca y objetivo."}
-              {step === 2 && "Audiencia objetivo y pre-conteo."}
-              {step === 3 && "Mensaje (solo plantillas aprobadas) y mapeo de variables."}
-              {step === 4 && "Ritmo (mensajes por día), horario y calentamiento."}
-              {step === 5 && "Acciones por botón, modo del agente y seguimiento."}
-              {step === 6 && "Revisión final, pre-chequeo anti-bloqueo y lanzamiento."}
-            </p>
+            <p className="text-[12px] text-[#525252] mt-0.5">{STEP_TITLES[step].hint}</p>
+            <div className="flex gap-1 mt-2" aria-hidden="true">
+              {([1, 2, 3, 4] as Step[]).map((s) => (
+                <span
+                  key={s}
+                  className={`h-1 w-10 rounded-full ${s <= step ? "bg-[#0A0A0A]" : "bg-[#E5E5E5]"}`}
+                />
+              ))}
+            </div>
           </div>
           <button
             type="button"
@@ -342,7 +462,7 @@ export function CampaignWizardModal({
             </div>
           )}
 
-          {/* PASO 1 */}
+          {/* PASO 1 · Marca y nombre */}
           {step === 1 && (
             <div className="max-w-xl space-y-4">
               <div>
@@ -354,7 +474,7 @@ export function CampaignWizardModal({
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Ej. Invitación evento 11DIEZ sábado"
+                  placeholder="Ej. LECTA · Colegios privados diciembre"
                   className="w-full h-9 px-3 text-[13px] border border-[#E5E5E5] rounded-[6px]"
                 />
               </div>
@@ -368,6 +488,7 @@ export function CampaignWizardModal({
                       onClick={() => {
                         setBrandId(b.id);
                         setTemplateId("");
+                        setPrecheck(null);
                       }}
                       className={`py-2 px-3 text-[13px] font-medium rounded-[6px] border ${
                         brandId === b.id
@@ -381,26 +502,19 @@ export function CampaignWizardModal({
                 </div>
               </div>
               <div>
-                <span className="block text-[12px] font-medium text-[#525252] mb-1.5">Objetivo</span>
+                <span className="block text-[12px] font-medium text-[#525252] mb-1.5">
+                  ¿Qué buscas con la campaña?
+                </span>
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
                       { id: "appointment", label: "Agendar cita o demo" },
-                      { id: "event_rsvp", label: "Confirmar asistencia a evento" },
-                      { id: "qualify", label: "Calificar leads" },
-                      { id: "info", label: "Informativa" },
+                      { id: "event_rsvp", label: "Confirmar asistencia a un evento" },
+                      { id: "qualify", label: "Saber quién está interesado" },
+                      { id: "info", label: "Solo informar" },
                     ] as const
                   ).map((o) => (
-                    <button
-                      key={o.id}
-                      type="button"
-                      onClick={() => setObjective(o.id)}
-                      className={`p-3 text-left text-[13px] font-medium rounded-[6px] border ${
-                        objective === o.id
-                          ? "border-[#0A0A0A] bg-[#FAFAFA] text-[#0A0A0A]"
-                          : "border-[#E5E5E5] bg-white text-[#525252]"
-                      }`}
-                    >
+                    <button key={o.id} type="button" onClick={() => setObjective(o.id)} className={card(objective === o.id)}>
                       {o.label}
                     </button>
                   ))}
@@ -409,44 +523,29 @@ export function CampaignWizardModal({
             </div>
           )}
 
-          {/* PASO 2 */}
+          {/* PASO 2 · Contactos */}
           {step === 2 && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-2 max-w-md">
-                <button
-                  type="button"
-                  onClick={() => setAudienceMode("filter")}
-                  className={`py-2 px-3 text-[13px] font-medium rounded-[6px] border ${
-                    audienceMode === "filter"
-                      ? "border-[#0A0A0A] bg-[#0A0A0A] text-white"
-                      : "border-[#E5E5E5] text-[#525252]"
-                  }`}
-                >
-                  Por etiqueta y filtros
-                </button>
-                <button
-                  type="button"
-                  disabled={selectedContactIds.length === 0}
-                  onClick={() => setAudienceMode("ids")}
-                  className={`py-2 px-3 text-[13px] font-medium rounded-[6px] border disabled:opacity-40 ${
-                    audienceMode === "ids"
-                      ? "border-[#0A0A0A] bg-[#0A0A0A] text-white"
-                      : "border-[#E5E5E5] text-[#525252]"
-                  }`}
-                >
-                  Selección traída ({selectedContactIds.length})
-                </button>
-              </div>
+            <div className="space-y-4 max-w-2xl">
+              {selectedContactIds.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 max-w-md">
+                  <button type="button" onClick={() => setAudienceMode("filter")} className={pill(audienceMode === "filter")}>
+                    Todos los de {selectedBrand?.name}
+                  </button>
+                  <button type="button" onClick={() => setAudienceMode("ids")} className={pill(audienceMode === "ids")}>
+                    Los que seleccioné ({selectedContactIds.length})
+                  </button>
+                </div>
+              )}
 
               {audienceMode === "filter" && (
                 <div className="p-4 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] space-y-3">
                   <div className="text-[13px] text-[#0A0A0A]">
-                    Etiqueta base: <strong>{selectedBrand?.name}</strong>
+                    Contactos con la etiqueta <strong>{selectedBrand?.name}</strong>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <input
                       type="text"
-                      placeholder="Filtrar por ciudad (opcional)"
+                      placeholder="Solo de una ciudad (opcional)"
                       value={cityFilter}
                       onChange={(e) => setCityFilter(e.target.value)}
                       className="h-9 px-3 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
@@ -458,7 +557,7 @@ export function CampaignWizardModal({
                         onChange={(e) => setOnlyNeverContacted(e.target.checked)}
                         className="accent-[#0A0A0A]"
                       />
-                      <span>Solo contactos nunca contactados</span>
+                      <span>Solo a quienes nunca les hemos escrito</span>
                     </label>
                   </div>
                   <button
@@ -466,27 +565,35 @@ export function CampaignWizardModal({
                     onClick={() => void runPrecheck()}
                     className="h-8 px-3 text-[12px] font-medium text-[#0A0A0A] bg-white border border-[#E5E5E5] rounded-[6px]"
                   >
-                    {loading ? "Calculando..." : "Recalcular audiencia"}
+                    {loading ? "Contando..." : "Actualizar conteo"}
                   </button>
                 </div>
               )}
 
               {precheck && (
-                <div className="p-4 border border-[#E5E5E5] rounded-[6px] bg-white flex items-center justify-between">
-                  <div>
-                    <div className="text-[13px] font-semibold text-[#0A0A0A] tabular-nums">
-                      {precheck.sendableIds.length} contactos enviables de {precheck.totalCandidates}
-                    </div>
-                    <div className="text-[12px] text-[#525252] mt-0.5 tabular-nums">
-                      {precheck.excluded.length} excluidos por reglas de seguridad (§6.2).
-                    </div>
+                <div className="p-4 border border-[#E5E5E5] rounded-[6px] bg-white space-y-2">
+                  <div className="text-[14px] font-semibold text-[#0A0A0A] tabular-nums">
+                    {precheck.sendableIds.length} contactos recibirán el mensaje
                   </div>
+                  {precheck.excluded.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[12px] text-[#525252] tabular-nums">
+                        {precheck.excluded.length} quedan por fuera automáticamente:
+                      </div>
+                      {Object.entries(precheck.countsByReason).map(([reason, cnt]) => (
+                        <div key={reason} className="flex justify-between text-[12px] text-[#525252] max-w-md">
+                          <span>{EXCLUSION_LABELS[reason] || reason}</span>
+                          <span className="tabular-nums font-medium text-[#0A0A0A]">{cnt}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
 
-          {/* PASO 3 */}
+          {/* PASO 3 · Mensaje */}
           {step === 3 && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div className="lg:col-span-7 space-y-4">
@@ -496,8 +603,8 @@ export function CampaignWizardModal({
                   </span>
                   {approvedTemplates.length === 0 ? (
                     <div className="p-4 border border-[#B45309]/20 bg-[#B45309]/5 rounded-[6px] text-[13px] text-[#B45309]">
-                      No hay plantillas con estado APPROVED para {selectedBrand?.name}. Envíala a
-                      Meta desde la pestaña Plantillas primero.
+                      {selectedBrand?.name} todavía no tiene plantillas aprobadas por Meta. Créala en la
+                      pestaña Plantillas y espera la aprobación.
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -506,16 +613,10 @@ export function CampaignWizardModal({
                           key={tpl.id}
                           type="button"
                           onClick={() => selectTemplate(tpl)}
-                          className={`w-full p-3 text-left rounded-[6px] border ${
-                            templateId === tpl.id
-                              ? "border-[#0A0A0A] bg-[#FAFAFA]"
-                              : "border-[#E5E5E5] bg-white"
-                          }`}
+                          className={`w-full ${card(templateId === tpl.id)}`}
                         >
                           <div className="text-[13px] font-semibold text-[#0A0A0A]">{tpl.name}</div>
-                          <div className="text-[12px] text-[#525252] mt-0.5 line-clamp-2">
-                            {tpl.body}
-                          </div>
+                          <div className="text-[12px] text-[#525252] mt-0.5 line-clamp-2">{tpl.body}</div>
                         </button>
                       ))}
                     </div>
@@ -525,7 +626,7 @@ export function CampaignWizardModal({
                 {selectedTemplate && (selectedTemplate.variables || []).length > 0 && (
                   <div className="p-3 bg-[#FAFAFA] border border-[#E5E5E5] rounded-[6px] space-y-2.5">
                     <div className="text-[12px] font-semibold text-[#0A0A0A]">
-                      Mapeo de variables y valor de respaldo
+                      Datos que se llenan en el mensaje
                     </div>
                     {(selectedTemplate.variables || []).map((v) => (
                       <div key={v.name} className="grid grid-cols-3 gap-2 items-center">
@@ -535,10 +636,7 @@ export function CampaignWizardModal({
                           onChange={(e) =>
                             setVarMapping((prev) => ({
                               ...prev,
-                              [v.name]: {
-                                field: e.target.value,
-                                fallback: prev[v.name]?.fallback || "hola",
-                              },
+                              [v.name]: { field: e.target.value, fallback: prev[v.name]?.fallback || "hola" },
                             }))
                           }
                           className="h-8 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[4px]"
@@ -555,7 +653,7 @@ export function CampaignWizardModal({
                         </select>
                         <input
                           type="text"
-                          placeholder="Respaldo (ej. hola)"
+                          placeholder="Si falta el dato (ej. hola)"
                           value={varMapping[v.name]?.fallback ?? ""}
                           onChange={(e) =>
                             setVarMapping((prev) => ({
@@ -572,6 +670,37 @@ export function CampaignWizardModal({
                     ))}
                   </div>
                 )}
+
+                {quickReplyButtons.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[12px] font-semibold text-[#0A0A0A]">
+                      Cuando oprimen un botón
+                    </div>
+                    {quickReplyButtons.map((btn) => {
+                      const isOptOut = btn.text.trim().toLowerCase() === "no me interesa";
+                      return (
+                        <div
+                          key={btn.text}
+                          className="flex flex-wrap items-center justify-between gap-3 p-2.5 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA]"
+                        >
+                          <span className="text-[13px] font-medium text-[#0A0A0A]">&quot;{btn.text}&quot;</span>
+                          <select
+                            disabled={isOptOut}
+                            value={isOptOut ? "opt_out" : buttonActions[btn.text] || "continue_objective"}
+                            onChange={(e) => setButtonActions((prev) => ({ ...prev, [btn.text]: e.target.value }))}
+                            className="h-8 px-2.5 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px] disabled:opacity-60"
+                          >
+                            {BUTTON_ACTION_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="lg:col-span-5">
@@ -585,377 +714,264 @@ export function CampaignWizardModal({
                   />
                 ) : (
                   <div className="p-6 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] text-center text-[12px] text-[#525252]">
-                    Selecciona una plantilla para ver la vista previa con un contacto real.
+                    Elige una plantilla para ver cómo le llega al contacto.
                   </div>
                 )}
               </div>
             </div>
           )}
 
-          {/* PASO 4 */}
+          {/* PASO 4 · Envío */}
           {step === 4 && (
             <div className="space-y-5 max-w-2xl">
               <div>
-                <span className="block text-[12px] font-medium text-[#525252] mb-1.5">
-                  Mensajes por día
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {[50, 100, 150, 200].map((val) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setDailyRate(val)}
-                      className={`h-9 px-3 text-[13px] font-medium rounded-[6px] border tabular-nums ${
-                        dailyRate === val
-                          ? "bg-[#0A0A0A] text-white border-[#0A0A0A]"
-                          : "bg-white text-[#525252] border-[#E5E5E5]"
-                      }`}
-                    >
-                      {val}
-                    </button>
-                  ))}
+                <label htmlFor="camp_percent" className="block text-[13px] font-semibold text-[#0A0A0A] mb-1">
+                  ¿A qué porcentaje de los contactos le escribimos cada día?
+                </label>
+                <div className="flex items-center gap-3">
                   <input
-                    type="number"
+                    id="camp_percent"
+                    type="range"
                     min={1}
-                    max={2000}
-                    aria-label="Mensajes por día personalizado"
-                    value={dailyRate}
-                    onChange={(e) => setDailyRate(Math.max(1, Number(e.target.value) || 50))}
-                    className="w-24 h-9 px-3 text-[13px] border border-[#E5E5E5] rounded-[6px] tabular-nums"
+                    max={100}
+                    step={1}
+                    value={percent}
+                    onChange={(e) => setPercent(Number(e.target.value))}
+                    className="flex-1 accent-[#0A0A0A]"
                   />
+                  <span className="w-14 text-right text-[16px] font-semibold text-[#0A0A0A] tabular-nums">
+                    {percent} %
+                  </span>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[12px] text-[#525252] mb-1">Inicio</label>
-                  <select
-                    value={startMode}
-                    onChange={(e) => setStartMode(e.target.value as "now" | "scheduled")}
-                    className="w-full h-9 px-2.5 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
-                  >
-                    <option value="now">Inmediato (al lanzar)</option>
-                    <option value="scheduled">Programar fecha y hora</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] text-[#525252] mb-1">Ventana inicio (Bogotá)</label>
-                  <input
-                    type="time"
-                    value={windowStart}
-                    onChange={(e) => setWindowStart(e.target.value)}
-                    className="w-full h-9 px-2.5 text-[13px] border border-[#E5E5E5] rounded-[6px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] text-[#525252] mb-1">Ventana fin (Bogotá)</label>
-                  <input
-                    type="time"
-                    value={windowEnd}
-                    onChange={(e) => setWindowEnd(e.target.value)}
-                    className="w-full h-9 px-2.5 text-[13px] border border-[#E5E5E5] rounded-[6px]"
-                  />
-                </div>
-              </div>
-
-              {startMode === "scheduled" && (
-                <div>
-                  <label className="block text-[12px] text-[#525252] mb-1">Fecha y hora de inicio</label>
-                  <input
-                    type="datetime-local"
-                    value={startAt}
-                    onChange={(e) => setStartAt(e.target.value)}
-                    className="h-9 px-3 text-[13px] border border-[#E5E5E5] rounded-[6px]"
-                  />
-                </div>
-              )}
-
-              <div>
-                <span className="block text-[12px] font-medium text-[#525252] mb-1.5">
-                  Días permitidos (nunca envía en festivos de Colombia)
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {DAY_LABELS.map((d) => {
-                    const active = sendDays.includes(d.day);
-                    return (
-                      <button
-                        key={d.day}
-                        type="button"
-                        onClick={() =>
-                          setSendDays((prev) =>
-                            active ? prev.filter((x) => x !== d.day) : [...prev, d.day].sort()
-                          )
-                        }
-                        className={`px-3 py-1.5 text-[12px] font-medium rounded-[6px] border ${
-                          active
-                            ? "bg-[#0A0A0A] text-white border-[#0A0A0A]"
-                            : "bg-white text-[#525252] border-[#E5E5E5]"
-                        }`}
-                      >
-                        {d.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <span className="block text-[12px] font-medium text-[#525252] mb-1.5">Velocidad</span>
-                  <div className="grid grid-cols-2 border border-[#E5E5E5] rounded-[6px] overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setSpeed("soft")}
-                      className={`py-2 text-[12px] font-medium ${
-                        speed === "soft" ? "bg-[#0A0A0A] text-white" : "bg-white text-[#525252]"
-                      }`}
-                    >
-                      Suave (20–40 s)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSpeed("normal")}
-                      className={`py-2 text-[12px] font-medium ${
-                        speed === "normal" ? "bg-[#0A0A0A] text-white" : "bg-white text-[#525252]"
-                      }`}
-                    >
-                      Normal (5–15 s)
-                    </button>
-                  </div>
-                </div>
-
-                <label className="flex items-center justify-between p-3 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] cursor-pointer">
-                  <div>
-                    <div className="text-[13px] font-medium text-[#0A0A0A]">
-                      Calentamiento automático
-                    </div>
-                    <div className="text-[12px] text-[#525252]">
-                      Día 1 máx. 50 · Día 2 máx. 100 · luego ritmo configurado
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={warmupEnabled}
-                    onChange={(e) => setWarmupEnabled(e.target.checked)}
-                    className="accent-[#0A0A0A]"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between p-3 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] cursor-pointer">
-                  <div>
-                    <div className="text-[13px] font-medium text-[#0A0A0A]">
-                      Pausar por &quot;No me interesa&quot; (opcional)
-                    </div>
-                    <div className="text-[12px] text-[#525252]">
-                      Pausa si más del 3 % de los entregados lo oprime, contando desde 50 entregados
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={optoutAutopause}
-                    onChange={(e) => setOptoutAutopause(e.target.checked)}
-                    className="accent-[#0A0A0A]"
-                  />
-                </label>
-              </div>
-
-              {/* Cálculo en vivo (§8 Fase 05 paso 4) */}
-              <div className="p-3.5 border border-[#0A0A0A] rounded-[6px] bg-[#FAFAFA] text-[13px] text-[#0A0A0A] tabular-nums">
-                Se enviará a <strong>{sendableCount}</strong> contactos en{" "}
-                <strong>{estimate.businessDays}</strong> días hábiles, terminando aprox. el{" "}
-                <strong>{estimate.estimatedEndFormatted}</strong>.
-              </div>
-            </div>
-          )}
-
-          {/* PASO 5 */}
-          {step === 5 && (
-            <div className="space-y-5 max-w-2xl">
-              <div className="space-y-2.5">
-                <div className="text-[13px] font-semibold text-[#0A0A0A]">
-                  Acciones al pulsar cada botón de respuesta rápida
-                </div>
-                {quickReplyButtons.length === 0 ? (
-                  <p className="text-[12px] text-[#525252]">
-                    La plantilla seleccionada no tiene botones de respuesta rápida.
-                  </p>
-                ) : (
-                  quickReplyButtons.map((btn) => {
-                    const isOptOut = btn.text.trim().toLowerCase() === "no me interesa";
-                    return (
-                      <div
-                        key={btn.text}
-                        className="flex flex-wrap items-center justify-between gap-3 p-3 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA]"
-                      >
-                        <span className="text-[13px] font-medium text-[#0A0A0A]">
-                          &quot;{btn.text}&quot;
-                        </span>
-                        <select
-                          disabled={isOptOut}
-                          value={isOptOut ? "opt_out" : buttonActions[btn.text] || "continue_objective"}
-                          onChange={(e) =>
-                            setButtonActions((prev) => ({ ...prev, [btn.text]: e.target.value }))
-                          }
-                          className="h-8 px-2.5 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px] disabled:opacity-60"
-                        >
-                          {BUTTON_ACTION_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              <div>
-                <span className="block text-[12px] font-medium text-[#525252] mb-1.5">
-                  Modo del agente para esta campaña
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: "auto", label: "Automático" },
-                      { id: "suggest", label: "Sugerido" },
-                      { id: "off", label: "Apagado" },
-                    ] as const
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setAgentMode(m.id)}
-                      className={`py-2 px-3 text-[13px] font-medium rounded-[6px] border ${
-                        agentMode === m.id
-                          ? "bg-[#0A0A0A] text-white border-[#0A0A0A]"
-                          : "bg-white text-[#525252] border-[#E5E5E5]"
-                      }`}
-                    >
-                      {m.label}
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {PERCENT_PRESETS.map((p) => (
+                    <button key={p} type="button" onClick={() => setPercent(p)} className={`${pill(percent === p)} h-8`}>
+                      {p} %
                     </button>
                   ))}
                 </div>
+                <p className="text-[12px] text-[#525252] mt-2 tabular-nums">
+                  {percent} % de {sendableCount} contactos = <strong className="text-[#0A0A0A]">{perDay} mensajes por día</strong>
+                  {requestedPerDay > metaSafeCap &&
+                    ` (Meta permite máximo ${metaSafeCap} por día entre las tres marcas)`}
+                  .{firstDayPerDay < perDay && ` El primer día salen máximo ${firstDayPerDay} para calentar el número.`}
+                </p>
               </div>
 
-              <div className="p-4 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] space-y-3">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <div>
-                    <div className="text-[13px] font-semibold text-[#0A0A0A]">
-                      Seguimiento automático (máximo 1)
-                    </div>
-                    <div className="text-[12px] text-[#525252]">
-                      Envía una segunda plantilla solo a quienes no respondieron.
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={followupEnabled}
-                    onChange={(e) => setFollowupEnabled(e.target.checked)}
-                    className="accent-[#0A0A0A]"
-                  />
-                </label>
-
-                {followupEnabled && (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-[#E5E5E5]">
+              <div>
+                <span className="block text-[13px] font-semibold text-[#0A0A0A] mb-1.5">¿Cuándo empieza?</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => setStartMode("now")} className={card(startMode === "now")}>
+                    <div className="font-medium">Apenas la lance</div>
+                    <div className="text-[12px] text-[#525252]">Empieza hoy si estamos dentro del horario; si no, mañana a primera hora.</div>
+                  </button>
+                  <button type="button" onClick={() => setStartMode("scheduled")} className={card(startMode === "scheduled")}>
+                    <div className="font-medium">Programar un día</div>
+                    <div className="text-[12px] text-[#525252]">Queda lista y arranca sola en la fecha y hora que elijas.</div>
+                  </button>
+                </div>
+                {startMode === "scheduled" && (
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
+                    <input
+                      type="date"
+                      aria-label="Fecha de inicio"
+                      value={startDate}
+                      min={todayBogota}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="h-9 px-3 text-[13px] border border-[#E5E5E5] rounded-[6px]"
+                    />
                     <select
-                      value={followupTemplateId}
-                      onChange={(e) => setFollowupTemplateId(e.target.value)}
-                      className="h-9 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px]"
+                      aria-label="Hora de inicio"
+                      value={startHour}
+                      onChange={(e) => setStartHour(Number(e.target.value))}
+                      className="h-9 px-2.5 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
                     >
-                      <option value="">Plantilla de seguimiento...</option>
-                      {approvedTemplates.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
+                      {Array.from({ length: HOUR_MAX - HOUR_MIN }, (_, i) => HOUR_MIN + i).map((h) => (
+                        <option key={h} value={h}>
+                          {hourLabel(h)}
                         </option>
                       ))}
                     </select>
+                    {scheduledInPast && (
+                      <span className="text-[12px] text-[#B91C1C]">Esa fecha ya pasó.</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <span className="block text-[13px] font-semibold text-[#0A0A0A] mb-1.5">Horario de envío</span>
+                <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#525252]">
+                  <span>De</span>
+                  <select
+                    aria-label="Hora de inicio del envío"
+                    value={fromHour}
+                    onChange={(e) => setFromHour(Number(e.target.value))}
+                    className="h-9 px-2.5 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
+                  >
+                    {Array.from({ length: HOUR_MAX - HOUR_MIN }, (_, i) => HOUR_MIN + i).map((h) => (
+                      <option key={h} value={h}>
+                        {hourLabel(h)}
+                      </option>
+                    ))}
+                  </select>
+                  <span>a</span>
+                  <select
+                    aria-label="Hora de fin del envío"
+                    value={toHour}
+                    onChange={(e) => setToHour(Number(e.target.value))}
+                    className="h-9 px-2.5 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
+                  >
+                    {Array.from({ length: HOUR_MAX - HOUR_MIN }, (_, i) => HOUR_MIN + 1 + i).map((h) => (
+                      <option key={h} value={h}>
+                        {hourLabel(h)}
+                      </option>
+                    ))}
+                  </select>
+                  <span>(hora Colombia). Nunca envía en festivos.</span>
+                </div>
+              </div>
+
+              <details className="border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] group">
+                <summary className="flex items-center justify-between px-3 py-2.5 cursor-pointer select-none text-[13px] font-medium text-[#0A0A0A]">
+                  Opciones avanzadas (no hace falta tocarlas)
+                  <ChevronDown size={16} strokeWidth={1.5} className="group-open:rotate-180 transition-transform" />
+                </summary>
+                <div className="px-3 pb-3 space-y-4 border-t border-[#E5E5E5] pt-3">
+                  <div>
+                    <span className="block text-[12px] font-medium text-[#525252] mb-1.5">Días de envío</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {DAY_LABELS.map((d) => {
+                        const active = sendDays.includes(d.day);
+                        return (
+                          <button
+                            key={d.day}
+                            type="button"
+                            onClick={() =>
+                              setSendDays((prev) =>
+                                active ? prev.filter((x) => x !== d.day) : [...prev, d.day].sort()
+                              )
+                            }
+                            className={`${pill(active)} h-8`}
+                          >
+                            {d.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-[12px] font-medium text-[#525252] mb-1.5">
+                      ¿Quién responde los mensajes?
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: "auto", label: "El agente (recomendado)" },
+                          { id: "suggest", label: "El agente sugiere, tú envías" },
+                          { id: "off", label: "Solo el equipo" },
+                        ] as const
+                      ).map((m) => (
+                        <button key={m.id} type="button" onClick={() => setAgentMode(m.id)} className={`${pill(agentMode === m.id)} h-auto py-2 text-[12px]`}>
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="text-[13px] font-medium text-[#0A0A0A]">Pausar si muchos dicen &quot;No me interesa&quot;</div>
+                      <div className="text-[12px] text-[#525252]">
+                        Pausa si más del 3 % lo oprime, contando desde 50 entregados.
+                      </div>
+                    </div>
                     <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={followupWaitDays}
-                      onChange={(e) => setFollowupWaitDays(Number(e.target.value) || 4)}
-                      className="h-9 px-2.5 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px] tabular-nums"
+                      type="checkbox"
+                      checked={optoutAutopause}
+                      onChange={(e) => setOptoutAutopause(e.target.checked)}
+                      className="accent-[#0A0A0A]"
                     />
-                    <select
-                      value={followupTarget}
-                      onChange={(e) =>
-                        setFollowupTarget(e.target.value as "no_replied" | "read_no_replied")
-                      }
-                      className="h-9 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px]"
-                    >
-                      <option value="no_replied">No respondieron</option>
-                      <option value="read_no_replied">Leyeron y no respondieron</option>
-                    </select>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+                  </label>
 
-          {/* PASO 6 */}
-          {step === 6 && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div className="p-3 border border-[#E5E5E5] rounded-[6px]">
-                  <div className="text-[12px] text-[#525252]">Enviables</div>
-                  <div className="text-[20px] font-semibold text-[#15803D] tabular-nums">
-                    {sendableCount}
+                  <div className="space-y-2">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="text-[13px] font-medium text-[#0A0A0A]">Mensaje de seguimiento</div>
+                        <div className="text-[12px] text-[#525252]">
+                          Una segunda plantilla, solo a quienes no respondieron.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={followupEnabled}
+                        onChange={(e) => setFollowupEnabled(e.target.checked)}
+                        className="accent-[#0A0A0A]"
+                      />
+                    </label>
+                    {followupEnabled && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                        <select
+                          aria-label="Plantilla de seguimiento"
+                          value={followupTemplateId}
+                          onChange={(e) => setFollowupTemplateId(e.target.value)}
+                          className="h-9 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px]"
+                        >
+                          <option value="">Elige la plantilla...</option>
+                          {approvedTemplates.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                        <label className="flex items-center gap-2 text-[12px] text-[#525252]">
+                          A los
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={followupWaitDays}
+                            onChange={(e) => setFollowupWaitDays(Number(e.target.value) || 4)}
+                            className="w-14 h-9 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px] tabular-nums"
+                          />
+                          días
+                        </label>
+                        <select
+                          aria-label="A quién se envía el seguimiento"
+                          value={followupTarget}
+                          onChange={(e) => setFollowupTarget(e.target.value as "no_replied" | "read_no_replied")}
+                          className="h-9 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px]"
+                        >
+                          <option value="no_replied">No respondieron</option>
+                          <option value="read_no_replied">Leyeron y no respondieron</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
                 </div>
-                <div className="p-3 border border-[#E5E5E5] rounded-[6px]">
-                  <div className="text-[12px] text-[#525252]">Excluidos pre-chequeo</div>
-                  <div className="text-[20px] font-semibold text-[#B45309] tabular-nums">
-                    {precheck?.excluded.length ?? 0}
-                  </div>
-                </div>
-                <div className="p-3 border border-[#E5E5E5] rounded-[6px]">
-                  <div className="text-[12px] text-[#525252]">Duración estimada</div>
-                  <div className="text-[20px] font-semibold text-[#0A0A0A] tabular-nums">
-                    {estimate.businessDays} días
-                  </div>
-                </div>
-                {estimatedCost && (
-                  <div className="p-3 border border-[#E5E5E5] rounded-[6px]">
-                    <div className="text-[12px] text-[#525252]">Costo estimado</div>
-                    <div className="text-[14px] font-semibold text-[#0A0A0A] tabular-nums mt-1">
-                      {estimatedCost}
-                    </div>
-                  </div>
-                )}
-              </div>
+              </details>
 
-              {precheck && Object.keys(precheck.countsByReason).length > 0 && (
-                <div className="p-3.5 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] space-y-1.5">
-                  <div className="text-[12px] font-semibold text-[#0A0A0A]">
-                    Desglose de exclusiones (§6.2)
-                  </div>
-                  {Object.entries(precheck.countsByReason).map(([reason, cnt]) => (
-                    <div key={reason} className="flex justify-between text-[12px] text-[#525252]">
-                      <span>{reason}</span>
-                      <span className="tabular-nums font-medium text-[#0A0A0A]">{cnt}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="p-3.5 border border-[#E5E5E5] rounded-[6px] bg-white flex items-start gap-2.5 text-[12px] text-[#525252]">
-                {sendableCount > 0 ? (
-                  <Check size={16} strokeWidth={1.5} className="text-[#15803D] shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle
-                    size={16}
-                    strokeWidth={1.5}
-                    className="text-[#B45309] shrink-0 mt-0.5"
-                  />
-                )}
-                <div>
-                  Recordatorio de límite del portafolio de Meta:{" "}
-                  <strong className="text-[#0A0A0A] tabular-nums">{portfolioLimit}</strong>{" "}
-                  personas nuevas cada 24 h (el motor usa como máximo el 80 % y respeta el techo
-                  global compartido entre las tres marcas).
-                </div>
+              <div className="p-4 border border-[#0A0A0A] rounded-[6px] bg-white text-[13px] text-[#0A0A0A] space-y-1.5" data-testid="campaign-summary">
+                <div className="font-semibold">Resumen</div>
+                <p className="tabular-nums">
+                  Se escribirá a <strong>{sendableCount}</strong> contactos de {selectedBrand?.name}, unos{" "}
+                  <strong>{perDay} por día</strong>, {daysText}, de {hourLabel(fromHour)} a {hourLabel(toHour).replace(/\.$/, "")}.
+                </p>
+                <p>
+                  Empieza:{" "}
+                  <strong>
+                    {startMode === "now" ? "apenas la lances (dentro del horario)" : formatStart(startDate, startHour)}
+                  </strong>
+                  . Termina aprox. el <strong>{estimate.estimatedEndFormatted}</strong> ({estimate.businessDays}{" "}
+                  {estimate.businessDays === 1 ? "día" : "días"} de envío).
+                </p>
+                {estimatedCost && <p className="text-[12px] text-[#525252]">Costo estimado en Meta: {estimatedCost}</p>}
+                <p className="text-[12px] text-[#525252] flex items-start gap-1.5">
+                  <AlertCircle size={14} strokeWidth={1.5} className="shrink-0 mt-0.5" />
+                  Si Meta frena los envíos por un problema de la cuenta (pago, bloqueo), la campaña se pausa sola
+                  con el motivo, y nadie pierde su turno. Los números sin WhatsApp solo quedan marcados.
+                </p>
               </div>
             </div>
           )}
@@ -966,7 +982,10 @@ export function CampaignWizardModal({
             {step > 1 && (
               <button
                 type="button"
-                onClick={() => setStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3 | 4 | 5 | 6) : s))}
+                onClick={() => {
+                  setError(null);
+                  setStep((s) => (s > 1 ? ((s - 1) as Step) : s));
+                }}
                 className="px-3 py-1.5 text-[13px] font-medium text-[#525252] bg-white border border-[#E5E5E5] rounded-[6px]"
               >
                 Atrás
@@ -981,35 +1000,31 @@ export function CampaignWizardModal({
             >
               Cancelar
             </button>
-            {step < 6 ? (
+            {step < 4 ? (
               <button
                 type="button"
                 onClick={handleNext}
-                className="px-3 py-1.5 text-[13px] font-medium text-white bg-[#0A0A0A] rounded-[6px]"
+                disabled={loading && step === 2}
+                className="px-3 py-1.5 text-[13px] font-medium text-white bg-[#0A0A0A] rounded-[6px] disabled:opacity-40"
               >
                 Siguiente
               </button>
             ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={loading || sendableCount === 0}
-                  onClick={() => void handleLaunch("scheduled")}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-[#0A0A0A] bg-white border border-[#E5E5E5] rounded-[6px] disabled:opacity-40"
-                >
+              <button
+                type="button"
+                disabled={loading || sendableCount === 0}
+                onClick={() => void handleLaunch()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-[#0A0A0A] rounded-[6px] disabled:opacity-40"
+              >
+                {startMode === "scheduled" ? (
                   <CalendarClock size={16} strokeWidth={1.5} />
-                  <span>Programar</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loading || sendableCount === 0}
-                  onClick={() => void handleLaunch("running")}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-[#0A0A0A] rounded-[6px] disabled:opacity-40"
-                >
+                ) : (
                   <Rocket size={16} strokeWidth={1.5} />
-                  <span>{loading ? "Lanzando..." : "Lanzar campaña"}</span>
-                </button>
-              </>
+                )}
+                <span>
+                  {loading ? "Guardando..." : startMode === "scheduled" ? "Programar campaña" : "Lanzar campaña"}
+                </span>
+              </button>
             )}
           </div>
         </div>

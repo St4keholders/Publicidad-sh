@@ -18,7 +18,8 @@ import {
 } from "@/lib/google/calendar";
 import { getConfig } from "@/lib/config";
 
-describe("Fase 07 · Calendario (simulado + ciclo real [TEST])", () => {
+// Escribe en settings y en Google Calendar reales: solo con ALLOW_DB_WRITE_TESTS=1.
+describe.skipIf(process.env.ALLOW_DB_WRITE_TESTS !== "1")("Fase 07 · Calendario (simulado + ciclo real [TEST])", () => {
   const createdContactIds: string[] = [];
 
   afterAll(async () => {

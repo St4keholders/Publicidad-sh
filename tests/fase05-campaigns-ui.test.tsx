@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { CampaignWizardModal } from "@/components/dashboard/campanas/CampaignWizardModal";
 import { CampaignDetailView } from "@/components/dashboard/campanas/CampaignDetailView";
 
 describe("Fase 05 · UI asistente de campaña y detalle de campaña (jsdom)", () => {
-  it("el asistente de campaña navega los pasos y calcula días hábiles en vivo", () => {
+  it("el asistente de campaña navega los 4 pasos y calcula el ritmo por porcentaje", async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -64,10 +64,23 @@ describe("Fase 05 · UI asistente de campaña y detalle de campaña (jsdom)", ()
       target: { value: "Campaña Mirentaya Q4" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 2
+    expect(await screen.findByText(/1000 contactos recibirán el mensaje/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 3
     fireEvent.click(screen.getByText("mirentaya_aprobada"));
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 4
-    expect(screen.getByText(/Se enviará a/i)).toBeInTheDocument();
+
+    // 10 % de 1000 = 100 por día (por defecto)
+    const summary = await screen.findByTestId("campaign-summary");
+    await waitFor(() => expect(summary.textContent).toMatch(/100 por día/));
+    expect(screen.getByRole("button", { name: /Lanzar campaña/i })).toBeInTheDocument();
+
+    // 20 % → 200 por día, pero Meta permite máximo 200 (80 % de 250)
+    fireEvent.click(screen.getByRole("button", { name: "20 %" }));
+    await waitFor(() => expect(summary.textContent).toMatch(/200 por día/));
+
+    // Un solo control de inicio: programar cambia el botón final
+    fireEvent.click(screen.getByText("Programar un día"));
+    expect(screen.getByRole("button", { name: /Programar campaña/i })).toBeInTheDocument();
   });
 
   it("el detalle de campaña muestra embudo, clics por botón y tabla de destinatarios", () => {

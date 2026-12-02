@@ -8,17 +8,30 @@ import {
 import { isColombiaHoliday } from "@/lib/calendar/colombia-holidays";
 import { getPortfolioMessagingLimit } from "@/lib/whatsapp/client";
 import { sendMarketingTemplate } from "@/lib/whatsapp/marketing";
-import { appendCampaignTimeline, type TimelineEntry } from "@/lib/campaigns/safety";
+import {
+  ACCOUNT_LEVEL_ERRORS,
+  RETRY_LATER_CODES,
+  appendCampaignTimeline,
+  autoPauseAllRunningCampaigns,
+  extractMetaErrorCode,
+  type TimelineEntry,
+} from "@/lib/campaigns/safety";
 import { formatError } from "@/lib/utils/format-error";
 import type { TemplateHeader, TemplateVariable } from "@/lib/templates/meta-builder";
 import {
   computeEffectiveDailyCap,
   estimateCampaignCompletion,
+  resolveCampaignDailyLimit,
   type CampaignFollowupConfig,
   type CampaignScheduleConfig,
   type PrecheckResult,
   type VariableMappingEntry,
 } from "@/lib/campaigns/schedule";
+
+/** Tiempo máximo que un ciclo dedica a enviar, para no solaparse con el siguiente (corre cada minuto). */
+const CYCLE_SEND_BUDGET_MS = 45_000;
+/** Un destinatario en 'sending' sin wamid por más de este tiempo se considera trabado. */
+const STALE_SENDING_MS = 10 * 60 * 1000;
 
 export {
   computeEffectiveDailyCap,
@@ -303,6 +316,32 @@ export async function runCampaignCronCycle(
     }
   }
 
+  // 1b. Recuperar destinatarios trabados en 'sending' (sin wamid) en cualquier campaña, incluso pausadas.
+  //     Primera vez vuelven a la cola; si ya se reintentaron, quedan fallidos con un motivo claro.
+  const staleCutoff = new Date(now.getTime() - STALE_SENDING_MS).toISOString();
+  const { data: staleRows } = await supabase
+    .from("campaign_recipients")
+    .select("id, retry_count")
+    .eq("status", "sending")
+    .is("wamid", null)
+    .lt("updated_at", staleCutoff)
+    .limit(500);
+  for (const row of staleRows || []) {
+    const retried = (row.retry_count || 0) >= 2;
+    await supabase
+      .from("campaign_recipients")
+      .update(
+        retried
+          ? {
+              status: "failed",
+              error_title: "No se pudo confirmar el envío después de varios intentos.",
+              updated_at: now.toISOString(),
+            }
+          : { status: "queued", retry_count: (row.retry_count || 0) + 1, updated_at: now.toISOString() }
+      )
+      .eq("id", row.id);
+  }
+
   // 2. Verificar festivo Colombia a nivel global
   const bogotaNow = getBogotaDateParts(now);
   if (isColombiaHoliday(bogotaNow.dateString)) {
@@ -347,11 +386,16 @@ export async function runCampaignCronCycle(
   }
 
   let remainingCycleBatch = batchLimit;
+  const cycleStartedMs = Date.now();
+  const budgetExceeded = () => !skipDelays && Date.now() - cycleStartedMs > CYCLE_SEND_BUDGET_MS;
+  let stopCycle = false;
 
   for (const camp of runningCampaigns) {
-    if (remainingGlobalToday <= 0 || remainingCycleBatch <= 0) break;
+    if (stopCycle || remainingGlobalToday <= 0 || remainingCycleBatch <= 0 || budgetExceeded()) break;
 
     const schedule = (camp.schedule || {}) as Partial<CampaignScheduleConfig>;
+    // Una campaña lanzada con fecha de inicio futura no envía nada antes de esa fecha.
+    if (schedule.start_at && new Date(schedule.start_at).getTime() > now.getTime()) continue;
     const winCheck = isWithinCampaignWindow(now, schedule);
     if (!winCheck.allowed) continue;
 
@@ -396,8 +440,19 @@ export async function runCampaignCronCycle(
     const startedMs = camp.started_at ? new Date(camp.started_at).getTime() : now.getTime();
     const daysElapsed = Math.max(1, Math.floor((now.getTime() - startedMs) / (24 * 60 * 60 * 1000)) + 1);
 
+    let totalRecipients = 0;
+    if (typeof schedule.porcentaje_diario === "number" && schedule.porcentaje_diario > 0) {
+      const { count } = await supabase
+        .from("campaign_recipients")
+        .select("id", { count: "exact", head: true })
+        .eq("campaign_id", camp.id)
+        .eq("step", "initial")
+        .neq("status", "excluded");
+      totalRecipients = count || 0;
+    }
+
     const effectiveCampaignCap = computeEffectiveDailyCap({
-      campaignDailyLimit: schedule.mensajes_por_dia || 100,
+      campaignDailyLimit: resolveCampaignDailyLimit(schedule, totalRecipients),
       globalCap: config.CAMPAIGN_DAILY_CAP,
       portfolioLimit: limitInfo.limit,
       warmupEnabled: schedule.warmup_enabled !== false,
@@ -463,6 +518,16 @@ export async function runCampaignCronCycle(
 
     for (let idx = 0; idx < claimed.length; idx++) {
       const item = claimed[idx];
+      if (stopCycle || budgetExceeded()) {
+        // Devolver a la cola lo reclamado que no alcanzó a salir en este ciclo.
+        const pendingIds = claimed.slice(idx).map((c) => c.recipient_id);
+        await supabase
+          .from("campaign_recipients")
+          .update({ status: "queued", updated_at: now.toISOString() })
+          .in("id", pendingIds)
+          .eq("status", "sending");
+        break;
+      }
       const tplId = item.step === "followup" && followup.template_id ? followup.template_id : camp.template_id;
       const tpl = tplId ? tplMap.get(tplId) : null;
 
@@ -567,10 +632,25 @@ export async function runCampaignCronCycle(
         remainingGlobalToday--;
         remainingCycleBatch--;
       } catch (sendErr) {
+        const code = extractMetaErrorCode(sendErr);
+        const accountReason = code ? ACCOUNT_LEVEL_ERRORS[code] : undefined;
+        if (accountReason || (code && RETRY_LATER_CODES.has(code))) {
+          // Problema de la cuenta o límite momentáneo: el contacto no recibió nada, vuelve a la cola.
+          await supabase
+            .from("campaign_recipients")
+            .update({ status: "queued", updated_at: now.toISOString() })
+            .eq("id", item.recipient_id);
+          if (accountReason) {
+            await autoPauseAllRunningCampaigns(supabase, `${accountReason} (código ${code})`);
+          }
+          stopCycle = true;
+          continue;
+        }
         await supabase
           .from("campaign_recipients")
           .update({
             status: "failed",
+            error_code: code,
             error_title: formatError(sendErr).slice(0, 240),
             updated_at: now.toISOString(),
           })

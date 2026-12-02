@@ -102,6 +102,31 @@ export async function autoPauseCampaignsByTemplate(
 }
 
 export const OPTOUT_MIN_DELIVERED = 50;
+
+/**
+ * Errores de la cuenta (no del contacto): ningún mensaje puede salir hasta que alguien lo resuelva.
+ * Se pausa la campaña con un motivo claro y el destinatario vuelve a la cola, porque no recibió nada.
+ */
+export const ACCOUNT_LEVEL_ERRORS: Record<string, string> = {
+  "131042": "Meta no tiene un método de pago válido en la cuenta de WhatsApp. Revisa Facturación y pagos → Cuentas de mensajes.",
+  "131031": "Meta bloqueó temporalmente la cuenta de WhatsApp. Revisa el estado en WhatsApp Manager.",
+  "368": "Meta restringió temporalmente la cuenta por políticas. Revisa WhatsApp Manager.",
+  "190": "El token de WhatsApp venció o fue cambiado. Actualiza WHATSAPP_TOKEN en Vercel.",
+  "10": "El token de WhatsApp no tiene permisos sobre la cuenta. Revisa los activos asignados al usuario del sistema.",
+  "200": "El token de WhatsApp no tiene permisos sobre la cuenta. Revisa los activos asignados al usuario del sistema.",
+};
+
+/** Límite momentáneo de velocidad: se reintenta en el siguiente ciclo sin pausar. */
+export const RETRY_LATER_CODES = new Set(["130429", "131056", "80007"]);
+
+/** Extrae el código de error de Meta de un error de envío síncrono. */
+export function extractMetaErrorCode(err: unknown): string | null {
+  const text = err instanceof Error ? err.message : String(err ?? "");
+  const byJson = text.match(/"code"\s*:\s*(\d+)/);
+  if (byJson) return byJson[1];
+  const byHash = text.match(/\(#(\d+)\)/);
+  return byHash ? byHash[1] : null;
+}
 export const NEUTRAL_FAILURE_CODES = new Set(["131049", "131026", "130472"]);
 
 /**

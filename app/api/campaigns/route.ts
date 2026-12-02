@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient, createSessionClient } from "@/lib/supabase/server";
 import { precheckCampaignRecipients, type CampaignScheduleConfig } from "@/lib/campaigns/engine";
+import { dailyLimitFromPercent } from "@/lib/campaigns/schedule";
 import { queryContactsFiltered, type ContactFilters } from "@/lib/contacts/query";
 import { getPortfolioMessagingLimit } from "@/lib/whatsapp/client";
 import { createDateFromBogota, getBogotaDateParts } from "@/lib/calendar/availability";
@@ -118,15 +119,43 @@ export async function POST(req: NextRequest) {
     const precheck = await precheckCampaignRecipients(admin, candidateIds);
 
     const now = new Date().toISOString();
+
+    // Un solo criterio para el inicio: si hay fecha futura, queda programada; si no, arranca ya
+    // (y el motor solo envía dentro del horario y días permitidos).
+    const startAtMs = body.schedule?.start_at ? new Date(body.schedule.start_at).getTime() : NaN;
+    const hasFutureStart = Number.isFinite(startAtMs) && startAtMs > Date.now();
+    const launchMode: "draft" | "scheduled" | "running" =
+      body.launch_mode === "draft" ? "draft" : hasFutureStart ? "scheduled" : "running";
+    const schedule: CampaignScheduleConfig = {
+      ...body.schedule,
+      start_mode: hasFutureStart ? "scheduled" : "now",
+      start_at: hasFutureStart ? new Date(startAtMs).toISOString() : null,
+      warmup_enabled: body.schedule?.warmup_enabled !== false,
+      mensajes_por_dia:
+        typeof body.schedule?.porcentaje_diario === "number"
+          ? dailyLimitFromPercent(precheck.sendableIds.length, body.schedule.porcentaje_diario)
+          : body.schedule?.mensajes_por_dia || 100,
+    };
+    const startLabel = hasFutureStart
+      ? new Date(startAtMs).toLocaleString("es-CO", {
+          timeZone: "America/Bogota",
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+          hour: "numeric",
+          minute: "2-digit",
+        })
+      : "";
+
     const initialTimeline = [
       {
         at: now,
-        event: body.launch_mode,
+        event: launchMode,
         detail:
-          body.launch_mode === "running"
+          launchMode === "running"
             ? `Campaña lanzada (${precheck.sendableIds.length} enviables, ${precheck.excluded.length} excluidos).`
-            : body.launch_mode === "scheduled"
-              ? `Campaña programada para ${body.schedule.start_at || "inicio inmediato"}.`
+            : launchMode === "scheduled"
+              ? `Campaña programada para ${startLabel} (${precheck.sendableIds.length} enviables).`
               : "Borrador creado.",
       },
     ];
@@ -138,16 +167,16 @@ export async function POST(req: NextRequest) {
         name: body.name.trim(),
         objective: body.objective,
         template_id: body.template_id || null,
-        status: body.launch_mode,
+        status: launchMode,
         audience: body.audience as unknown as Json,
-        schedule: body.schedule as unknown as Json,
+        schedule: schedule as unknown as Json,
         button_actions: (body.button_actions || {}) as unknown as Json,
         variable_mapping: (body.variable_mapping || {}) as unknown as Json,
         agent_mode: body.agent_mode || null,
         followup: (body.followup || {}) as unknown as Json,
         timeline: initialTimeline as unknown as Json,
         created_by: actor.email,
-        started_at: body.launch_mode === "running" ? now : null,
+        started_at: launchMode === "running" ? now : null,
       })
       .select("id")
       .single();
@@ -183,6 +212,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       id: campaign.id,
+      status: launchMode,
       precheck,
     });
   } catch (err) {

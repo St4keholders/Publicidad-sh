@@ -71,6 +71,7 @@ export async function PATCH(
       | "retry_failed"
       | "bulk_recipients";
     mensajes_por_dia?: number;
+    porcentaje_diario?: number;
     enabled?: boolean;
     recipientIds?: string[];
     leadStatus?: string;
@@ -131,6 +132,17 @@ export async function PATCH(
         : "Pausa por \"No me interesa\" desactivada."
     );
     return NextResponse.json({ ok: true, optout_autopause: enabled });
+  }
+
+  if (body.action === "update_rate" && typeof body.porcentaje_diario === "number") {
+    const pct = Math.min(100, Math.max(1, Math.round(body.porcentaje_diario)));
+    const currentSchedule = (camp.schedule || {}) as Record<string, unknown>;
+    await admin
+      .from("campaigns")
+      .update({ schedule: { ...currentSchedule, porcentaje_diario: pct } as Json, updated_at: now })
+      .eq("id", id);
+    await appendCampaignTimeline(admin, id, "rate_changed", `Ritmo ajustado a ${pct} % diario.`);
+    return NextResponse.json({ ok: true, porcentaje_diario: pct });
   }
 
   if (body.action === "update_rate") {

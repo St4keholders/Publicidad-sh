@@ -48,7 +48,9 @@ async function hasRealActiveCampaigns(): Promise<boolean> {
     .in("status", ["running", "scheduled", "paused", "auto_paused"]);
   return (data || []).some((c) => !c.name.startsWith("[TEST]") && !c.name.startsWith("TEST-"));
 }
-const skipEngineTests = await hasRealActiveCampaigns();
+// Estas pruebas escriben en la base real (campañas, contactos, eventos de calidad).
+// Solo corren si se pide explícitamente con ALLOW_DB_WRITE_TESTS=1 y no hay campañas reales activas.
+const skipEngineTests = process.env.ALLOW_DB_WRITE_TESTS !== "1" || (await hasRealActiveCampaigns());
 if (skipEngineTests) {
   console.warn("[fase05] Omitidas: hay campañas reales activas en la base. No se simulan envíos ni errores de Meta.");
 }

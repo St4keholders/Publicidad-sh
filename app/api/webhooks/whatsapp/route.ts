@@ -15,6 +15,7 @@ import {
 import { transcribeAudio } from "@/lib/openai/transcribe";
 import { runAgentConversation } from "@/lib/agent/runner";
 import {
+  ACCOUNT_LEVEL_ERRORS,
   autoPauseAllRunningCampaigns,
   autoPauseCampaignsByTemplate,
   checkCampaignHealthAndAutopause,
@@ -394,6 +395,39 @@ export async function processWebhookPayload(
             .select("id, campaign_id, contact_id, status")
             .eq("wamid", wamid)
             .maybeSingle();
+
+          // Error de la cuenta (pago, bloqueo, token): el contacto no recibió nada.
+          // Vuelve a la cola, se borra el intento fallido del chat y se pausan las campañas con el motivo.
+          const accountReason =
+            status === "failed" && errorCode ? ACCOUNT_LEVEL_ERRORS[errorCode] : undefined;
+          if (recipient && accountReason) {
+            await supabase
+              .from("campaign_recipients")
+              .update({
+                status: "queued",
+                wamid: null,
+                sent_at: null,
+                error_code: null,
+                error_title: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", recipient.id);
+            await supabase.from("contacts").update({ last_marketing_at: null }).eq("id", recipient.contact_id);
+            const { data: deletedMsgs } = await supabase
+              .from("messages")
+              .delete()
+              .eq("wamid", wamid)
+              .select("conversation_id");
+            for (const convId of new Set((deletedMsgs || []).map((m) => m.conversation_id))) {
+              const { count: left } = await supabase
+                .from("messages")
+                .select("id", { count: "exact", head: true })
+                .eq("conversation_id", convId);
+              if ((left || 0) === 0) await supabase.from("conversations").delete().eq("id", convId);
+            }
+            await autoPauseAllRunningCampaigns(supabase, `${accountReason} (código ${errorCode})`);
+            continue;
+          }
 
           if (recipient) {
             const updatePayload: Database["public"]["Tables"]["campaign_recipients"]["Update"] = {
