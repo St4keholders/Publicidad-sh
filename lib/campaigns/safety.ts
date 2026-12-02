@@ -102,7 +102,7 @@ export async function autoPauseCampaignsByTemplate(
 }
 
 export const OPTOUT_MIN_DELIVERED = 50;
-export const NEUTRAL_FAILURE_CODES = new Set(["131049", "131026"]);
+export const NEUTRAL_FAILURE_CODES = new Set(["131049", "131026", "130472"]);
 
 /**
  * Evalúa las tasas de bajas ("No me interesa"/opt-out) y fallos de una campaña (§6.5).
@@ -132,7 +132,8 @@ export async function checkCampaignHealthAndAutopause(
 
   if (!recipients || recipients.length === 0) return { paused: false };
 
-  // 131049 (Meta limita el marketing que recibe esa persona) y 131026 (el número no puede recibir)
+  // 131049 (Meta limita el marketing que recibe esa persona), 131026 (el número no puede recibir)
+  // y 130472 (Meta incluyó el número en un experimento y no entrega marketing)
   // no indican quejas ni bloqueos: no cuentan para la tasa de fallidos.
   const isNeutralFailure = (r: { status: string; error_code: string | null }) =>
     r.status === "failed" && NEUTRAL_FAILURE_CODES.has(String(r.error_code ?? ""));
