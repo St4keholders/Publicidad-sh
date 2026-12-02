@@ -185,6 +185,32 @@ export function ChatGeneralWorkspace({
     search,
   });
   const threadRequestSeqRef = useRef(0);
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledRef = useRef<{ id: string | null; count: number; pending: boolean }>({
+    id: null,
+    count: 0,
+    pending: true,
+  });
+
+  // Al abrir un chat (cuando cargan sus mensajes) o llegar un mensaje nuevo, mostrar el final.
+  useEffect(() => {
+    const el = threadScrollRef.current;
+    const state = lastScrolledRef.current;
+    if (state.id !== selectedId) {
+      state.id = selectedId;
+      state.pending = true;
+    }
+    if (!el) return;
+    const grew = messages.length > state.count;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    if (state.pending || (grew && nearBottom)) {
+      el.scrollTop = el.scrollHeight;
+      if (messages.length > 0 && messages[messages.length - 1].conversation_id === selectedId) {
+        state.pending = false;
+      }
+    }
+    state.count = messages.length;
+  }, [selectedId, messages]);
   const inboxRequestSeqRef = useRef(0);
 
   useEffect(() => {
@@ -629,7 +655,7 @@ export function ChatGeneralWorkspace({
   ]);
 
   return (
-    <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-56px)]">
+    <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-56px)] lg:h-[calc(100vh-56px)] lg:min-h-0 lg:overflow-hidden">
       {/* COLUMNA 1: Bandeja */}
       <aside className="lg:col-span-3 border-r border-[#E5E5E5] bg-white flex flex-col min-h-0">
         <div className="p-3 border-b border-[#E5E5E5] bg-[#FAFAFA] space-y-2">
@@ -816,7 +842,7 @@ export function ChatGeneralWorkspace({
             </div>
 
             {/* Mensajes */}
-            <div className="flex-1 p-4 overflow-y-auto space-y-3" data-testid="chat-thread-messages">
+            <div ref={threadScrollRef} className="flex-1 min-h-0 p-4 overflow-y-auto space-y-3" data-testid="chat-thread-messages">
               {regularMessages.map((m) => {
                 const isOut = m.direction === "out";
                 const hasHeader = Boolean(
