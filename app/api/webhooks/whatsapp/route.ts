@@ -1,4 +1,10 @@
 import { NextRequest, NextResponse, after } from "next/server";
+import {
+  extractInboundMedia,
+  inboundMediaBody,
+  isViewableMediaType,
+  storeInboundMedia,
+} from "@/lib/whatsapp/inbound-media";
 import crypto from "crypto";
 import { getConfig } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -48,6 +54,9 @@ export interface WhatsAppWebhookPayload {
           text?: { body?: string };
           audio?: { id?: string; mime_type?: string };
           image?: { id?: string; mime_type?: string; caption?: string };
+          document?: { id?: string; mime_type?: string; caption?: string; filename?: string };
+          video?: { id?: string; mime_type?: string; caption?: string };
+          sticker?: { id?: string; mime_type?: string };
           button?: { text?: string; payload?: string };
           interactive?: {
             type?: string;
@@ -575,6 +584,10 @@ export async function processWebhookPayload(
             clickedButtonId = btnReply?.id || listReply?.id || null;
             body = clickedButtonText || "[Respuesta interactiva]";
             interactiveJson = msg.interactive as unknown as Json;
+          } else if (isViewableMediaType(msgType)) {
+            const media = extractInboundMedia(msgType, msg);
+            mediaId = media.mediaId;
+            body = inboundMediaBody(msgType, media.caption, media.filename);
           } else {
             body = `[Mensaje de tipo ${msgType}]`;
           }
@@ -605,6 +618,19 @@ export async function processWebhookPayload(
           if (!row.is_new_message) {
             logEvent({ evt: "message_duplicate_ignored", wamid });
             continue;
+          }
+
+          // Imagen, documento, video o sticker: guardar una copia propia para verla en el panel.
+          if (mediaId && isViewableMediaType(msgType)) {
+            try {
+              await storeInboundMedia(supabase, {
+                wamid,
+                mediaId,
+                filename: extractInboundMedia(msgType, msg).filename,
+              });
+            } catch (err) {
+              logError("inbound_media_store", err, { wamid });
+            }
           }
 
           // Si era nota de voz, persistir transcript también en el campo transcript

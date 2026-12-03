@@ -309,6 +309,33 @@ async function runAgentConversationCore(
 
   // Si no hay marca activa y tiene varias marcas -> preguntar con botones (§7.5)
   if (!resolved.brand) {
+    // No repetir el selector de marcas: si ya se envió en las últimas 12 h y la persona no eligió,
+    // no se vuelve a mandar (evita responder en bucle a mensajes automáticos, imágenes o comprobantes).
+    const since = new Date(now.getTime() - 12 * 60 * 60 * 1000).toISOString();
+    const { data: recentOut } = await supabase
+      .from("messages")
+      .select("body, interactive")
+      .eq("conversation_id", conversationId)
+      .eq("direction", "out")
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(5);
+    const pickerAlreadySent = (recentOut || []).some(
+      (m) =>
+        JSON.stringify(m.interactive ?? "").includes("select_brand:") ||
+        (m.body || "").includes("¿Sobre cuál de nuestras marcas")
+    );
+    if (pickerAlreadySent && !isTester) {
+      return {
+        reply: "",
+        brandId: null,
+        brandKey: null,
+        toolCallsExecuted: [],
+        latencyMs: Date.now() - startTime,
+        skippedReason: "brand_picker_already_sent",
+      };
+    }
+
     const brandButtons = resolved.multipleBrands.slice(0, 3).map((b) => ({
       id: `select_brand:${b.key}`,
       title: b.name.slice(0, 20),

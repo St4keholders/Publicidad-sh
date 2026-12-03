@@ -12,11 +12,13 @@ import {
   Edit3,
   Trash2,
   RotateCcw,
+  Download,
 } from "lucide-react";
 import { createBrowserClient } from "@/lib/supabase/client";
 import { BrandBadge, StatusBadge, type BrandKey } from "@/components/ui/BrandBadge";
 import { InteractivePreview } from "@/components/dashboard/chat/InteractivePreview";
 import { formatMessageErrorDetail } from "@/lib/whatsapp/interactive";
+import { isViewableMediaType } from "@/lib/whatsapp/media-types";
 import { formatContactFullName, formatDateTimeColombia } from "@/lib/utils/format-colombia";
 
 export interface ChatConversationItem {
@@ -67,6 +69,7 @@ export interface ChatMessageRecord {
   error_code: string | null;
   suggested: boolean;
   created_at: string;
+  raw?: Record<string, unknown> | null;
 }
 
 export interface ChatAppointmentItem {
@@ -889,8 +892,10 @@ export function ChatGeneralWorkspace({
                         </div>
                       )}
 
+                      {!isOut && isViewableMediaType(m.type) && <InboundMedia message={m} />}
+
                       <InteractivePreview
-                        body={m.body}
+                        body={isViewableMediaType(m.type) ? mediaCaption(m.body) : m.body}
                         transcript={m.transcript}
                         interactive={m.interactive}
                         isOut={isOut}
@@ -1258,6 +1263,76 @@ export function ChatGeneralWorkspace({
           </>
         )}
       </aside>
+    </div>
+  );
+}
+
+/** Quita la etiqueta ([Imagen], [Documento: x]...) y deja solo el texto que escribió el contacto. */
+function mediaCaption(body: string | null): string | null {
+  if (!body) return null;
+  const rest = body.replace(/^\[(Imagen|Video|Sticker|Documento[^\]]*|Mensaje de tipo [a-z]+)\]\s*/i, "").trim();
+  return rest || null;
+}
+
+function InboundMedia({ message }: { message: ChatMessageRecord }) {
+  const url = `/api/media/message/${message.id}`;
+  const raw = (message.raw || {}) as Record<string, { filename?: string } | undefined>;
+  const filename = raw[message.type]?.filename || null;
+  const [failed, setFailed] = useState(false);
+
+  const downloadLink = (
+    <a
+      href={`${url}?download=1`}
+      className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0A0A0A] underline underline-offset-2"
+    >
+      <Download size={14} strokeWidth={1.5} />
+      Descargar
+    </a>
+  );
+
+  if (message.type === "document") {
+    return (
+      <div className="px-3.5 pt-2.5 flex items-center gap-2.5">
+        <FileText size={20} strokeWidth={1.5} className="shrink-0 text-[#525252]" />
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-[#0A0A0A] truncate">{filename || "Documento"}</div>
+          <div className="flex items-center gap-3 mt-0.5">
+            <a href={url} target="_blank" rel="noopener noreferrer" className="text-[12px] text-[#0A0A0A] underline underline-offset-2">
+              Abrir
+            </a>
+            {downloadLink}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (message.type === "video") {
+    return (
+      <div className="px-3.5 pt-2.5 space-y-1.5">
+        <video controls preload="metadata" src={url} className="max-h-80 max-w-full rounded-[4px] bg-black" />
+        {downloadLink}
+      </div>
+    );
+  }
+
+  return (
+    <div className="px-3.5 pt-2.5 space-y-1.5">
+      {failed ? (
+        <div className="text-[12px] text-[#B45309]">No se pudo cargar la imagen. Intenta descargarla.</div>
+      ) : (
+        <a href={url} target="_blank" rel="noopener noreferrer" title="Abrir en tamaño completo">
+          {/* eslint-disable-next-line @next/next/no-img-element -- archivo privado servido por la API */}
+          <img
+            src={url}
+            alt="Imagen enviada por el contacto"
+            loading="lazy"
+            onError={() => setFailed(true)}
+            className={`${message.type === "sticker" ? "max-h-32" : "max-h-80"} max-w-full rounded-[4px] border border-[#E5E5E5]`}
+          />
+        </a>
+      )}
+      {downloadLink}
     </div>
   );
 }
