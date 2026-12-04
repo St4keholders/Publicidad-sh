@@ -116,7 +116,14 @@ export async function POST(req: NextRequest) {
       candidateIds = res.matchingIds || [];
     }
 
-    const precheck = await precheckCampaignRecipients(admin, candidateIds);
+    const { data: tplCategory } = await admin
+      .from("templates")
+      .select("category")
+      .eq("id", body.template_id)
+      .maybeSingle();
+    const precheck = await precheckCampaignRecipients(admin, candidateIds, {
+      skipMarketingFrequency: Boolean(tplCategory && tplCategory.category !== "MARKETING"),
+    });
 
     const now = new Date().toISOString();
 

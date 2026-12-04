@@ -22,6 +22,7 @@ export async function POST(req: NextRequest) {
       mode: "ids" | "filter";
       contactIds?: string[];
       filters?: ContactFilters;
+      template_id?: string;
     };
 
     const admin = createAdminClient();
@@ -33,7 +34,12 @@ export async function POST(req: NextRequest) {
       ids = res.matchingIds || [];
     }
 
-    const precheck = await precheckCampaignRecipients(admin, ids);
+    let skipMarketingFrequency = false;
+    if (body.template_id) {
+      const { data: tpl } = await admin.from("templates").select("category").eq("id", body.template_id).maybeSingle();
+      skipMarketingFrequency = Boolean(tpl && tpl.category !== "MARKETING");
+    }
+    const precheck = await precheckCampaignRecipients(admin, ids, { skipMarketingFrequency });
 
     // También devolver un contacto de muestra real para la vista previa del Paso 3
     let sampleContact = null;

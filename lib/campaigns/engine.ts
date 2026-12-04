@@ -89,7 +89,12 @@ export function isWithinCampaignWindow(
 export async function precheckCampaignRecipients(
   supabase: SupabaseClient<Database>,
   candidateContactIds: string[],
-  options?: { excludeCampaignId?: string; now?: Date }
+  options?: {
+    excludeCampaignId?: string;
+    now?: Date;
+    /** Plantillas de Utilidad (confirmaciones, recordatorios): no aplica el límite de 1 marketing cada 7 días. */
+    skipMarketingFrequency?: boolean;
+  }
 ): Promise<PrecheckResult> {
   const config = getConfig();
   const now = options?.now || new Date();
@@ -183,7 +188,11 @@ export async function precheckCampaignRecipients(
       recordExcluded(id, c.phone_type === "landline" ? "telefono_fijo" : "telefono_invalido");
       continue;
     }
-    if (c.last_marketing_at && new Date(c.last_marketing_at).getTime() > freqCutoffMs) {
+    if (
+      !options?.skipMarketingFrequency &&
+      c.last_marketing_at &&
+      new Date(c.last_marketing_at).getTime() > freqCutoffMs
+    ) {
       recordExcluded(id, "frecuencia_marketing");
       continue;
     }
@@ -510,7 +519,7 @@ export async function runCampaignCronCycle(
     );
     const { data: tplRows } = await supabase
       .from("templates")
-      .select("id, name, language, header, body, variables")
+      .select("id, name, language, header, body, variables, category")
       .in("id", tplIds);
     const tplMap = new Map((tplRows || []).map((t) => [t.id, t]));
 
@@ -594,10 +603,13 @@ export async function runCampaignCronCycle(
           })
           .eq("id", item.recipient_id);
 
-        await supabase
-          .from("contacts")
-          .update({ last_marketing_at: sentIso, updated_at: sentIso })
-          .eq("id", contact.id);
+        // Solo las plantillas de Marketing cuentan para el límite de frecuencia de publicidad.
+        if ((tpl.category || "MARKETING") === "MARKETING") {
+          await supabase
+            .from("contacts")
+            .update({ last_marketing_at: sentIso, updated_at: sentIso })
+            .eq("id", contact.id);
+        }
 
         // Registrar mensaje saliente en conversación para trazabilidad en Chat general
         const { data: conv } = await supabase

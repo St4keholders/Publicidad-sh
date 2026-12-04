@@ -204,7 +204,7 @@ export function CampaignWizardModal({
       const res = await fetch("/api/campaigns/precheck", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(audiencePayload),
+        body: JSON.stringify({ ...audiencePayload, template_id: templateId || undefined }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -541,6 +541,16 @@ export function CampaignWizardModal({
                 <div className="p-4 border border-[#E5E5E5] rounded-[6px] bg-[#FAFAFA] space-y-3">
                   <div className="text-[13px] text-[#0A0A0A]">
                     Contactos con la etiqueta <strong>{selectedBrand?.name}</strong>
+                    {initialAudience?.filters?.customFieldKey && initialAudience.filters.customFieldValue && (
+                      <>
+                        {" "}y <strong>{initialAudience.filters.customFieldKey} = {initialAudience.filters.customFieldValue}</strong>
+                      </>
+                    )}
+                    {initialAudience?.filters?.search && (
+                      <>
+                        {" "}que coinciden con <strong>&quot;{initialAudience.filters.search}&quot;</strong>
+                      </>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <input
