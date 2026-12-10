@@ -27,3 +27,16 @@ describe("Archivos entrantes de WhatsApp", () => {
     expect(extensionFor("application/x-raro", null)).toBe("bin");
   });
 });
+
+import { sanitizeUploadFileName } from "@/lib/whatsapp/client";
+describe("Nombre de archivo para subir a Meta", () => {
+  it("quita @, %, espacios y símbolos", () => {
+    const out = sanitizeUploadFileName("Post 1080×1350 · Prueba la IA para contadores@1x (1).png");
+    expect(out).toBe("Post_1080x1350_Prueba_la_IA_para_contadores_1x_1.png");
+    expect(out).toMatch(/^[^/\\<@%]+$/);
+  });
+  it("conserva nombres simples y quita tildes", () => {
+    expect(sanitizeUploadFileName("KONTALID.jpeg")).toBe("KONTALID.jpeg");
+    expect(sanitizeUploadFileName("invitación 50%.jpg")).toBe("invitacion_50.jpg");
+  });
+});

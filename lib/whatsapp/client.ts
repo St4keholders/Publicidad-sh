@@ -403,6 +403,24 @@ export async function downloadWhatsAppMedia(
 /**
  * Resumable Upload API de Meta para subir imagen/video/documento y obtener header_handle (§3 y §8 Fase 04).
  */
+/**
+ * Meta rechaza nombres de archivo con / \\ < @ % (error #100 al iniciar la subida).
+ * Ej. "Post 1080×1350 · Prueba la IA@1x (1).png" → "Post_1080x1350_Prueba_la_IA_1x_1.png".
+ */
+export function sanitizeUploadFileName(name: string): string {
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, "").toLowerCase() : "";
+  const base = (dot > 0 ? name.slice(0, dot) : name)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/×/g, "x")
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[_.-]+|[_.-]+$/g, "")
+    .slice(0, 80);
+  return `${base || "archivo"}${ext ? `.${ext}` : ""}`;
+}
+
 export async function uploadMediaResumable(params: {
   fileBuffer: Buffer;
   fileName: string;
@@ -422,7 +440,7 @@ export async function uploadMediaResumable(params: {
 
   // 1. Iniciar sesión de subida en /{META_APP_ID}/uploads
   const startUrl = new URL(`https://graph.facebook.com/${config.GRAPH_API_VERSION}/${config.META_APP_ID}/uploads`);
-  startUrl.searchParams.set("file_name", params.fileName);
+  startUrl.searchParams.set("file_name", sanitizeUploadFileName(params.fileName));
   startUrl.searchParams.set("file_length", String(params.fileBuffer.byteLength));
   startUrl.searchParams.set("file_type", params.mimeType);
 
