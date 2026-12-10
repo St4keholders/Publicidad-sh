@@ -14,6 +14,8 @@ export interface CampaignScheduleConfig {
   warmup_enabled: boolean;
   /** Pausar la campaña si la tasa de "No me interesa"/bajas supera el umbral. Opcional; apagado por defecto. */
   optout_autopause?: boolean;
+  /** Serie: el mismo público recibe varias campañas seguidas (un mensaje por día). */
+  allow_series?: boolean;
 }
 
 export interface CampaignFollowupConfig {

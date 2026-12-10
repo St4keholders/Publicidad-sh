@@ -160,6 +160,7 @@ export function CampaignWizardModal({
   const [toHour, setToHour] = useState(16);
   const [sendDays, setSendDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
   const [optoutAutopause, setOptoutAutopause] = useState(false);
+  const [allowSeries, setAllowSeries] = useState(false);
   const [agentMode, setAgentMode] = useState<"auto" | "suggest" | "off">("auto");
   const [followupEnabled, setFollowupEnabled] = useState(false);
   const [followupTemplateId, setFollowupTemplateId] = useState("");
@@ -204,7 +205,11 @@ export function CampaignWizardModal({
       const res = await fetch("/api/campaigns/precheck", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...audiencePayload, template_id: templateId || undefined }),
+        body: JSON.stringify({
+          ...audiencePayload,
+          template_id: templateId || undefined,
+          allow_series: allowSeries || undefined,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -232,7 +237,7 @@ export function CampaignWizardModal({
     if (step !== 2) return;
     const t = setTimeout(() => void precheckRef.current(), 400);
     return () => clearTimeout(t);
-  }, [audiencePayload, step]);
+  }, [audiencePayload, step, allowSeries]);
 
   function selectTemplate(tpl: TemplateRecord) {
     setTemplateId(tpl.id);
@@ -332,6 +337,7 @@ export function CampaignWizardModal({
             speed: "soft",
             warmup_enabled: true,
             optout_autopause: optoutAutopause,
+            allow_series: allowSeries,
           },
           button_actions: buttonActions,
           variable_mapping: varMapping,
@@ -579,6 +585,23 @@ export function CampaignWizardModal({
                   </button>
                 </div>
               )}
+
+              <label className="flex items-start justify-between gap-3 p-3 border border-[#E5E5E5] rounded-[6px] bg-white cursor-pointer">
+                <div>
+                  <div className="text-[13px] font-medium text-[#0A0A0A]">Es parte de una serie</div>
+                  <div className="text-[12px] text-[#525252]">
+                    Márcalo si este público recibe varias campañas seguidas (ej. un patrocinador por día). Así no
+                    se excluye a quien recibió publicidad esta semana ni a quien está en otra campaña.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Es parte de una serie"
+                  checked={allowSeries}
+                  onChange={(e) => setAllowSeries(e.target.checked)}
+                  className="accent-[#0A0A0A] mt-1"
+                />
+              </label>
 
               {precheck && (
                 <div className="p-4 border border-[#E5E5E5] rounded-[6px] bg-white space-y-2">

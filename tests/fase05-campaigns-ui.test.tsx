@@ -65,6 +65,7 @@ describe("Fase 05 · UI asistente de campaña y detalle de campaña (jsdom)", ()
     });
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 2
     expect(await screen.findByText(/1000 contactos recibirán el mensaje/i)).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Es parte de una serie" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 3
     fireEvent.click(screen.getByText("mirentaya_aprobada"));
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 4

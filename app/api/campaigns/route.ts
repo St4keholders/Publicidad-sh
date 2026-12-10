@@ -123,6 +123,7 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
     const precheck = await precheckCampaignRecipients(admin, candidateIds, {
       skipMarketingFrequency: Boolean(tplCategory && tplCategory.category !== "MARKETING"),
+      allowSeries: body.schedule?.allow_series === true,
     });
 
     const now = new Date().toISOString();

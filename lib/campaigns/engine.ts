@@ -94,6 +94,11 @@ export async function precheckCampaignRecipients(
     now?: Date;
     /** Plantillas de Utilidad (confirmaciones, recordatorios): no aplica el límite de 1 marketing cada 7 días. */
     skipMarketingFrequency?: boolean;
+    /**
+     * Serie de mensajes (ej. un patrocinador por día al mismo público): no excluye a quien recibió
+     * publicidad esta semana ni a quien está en otra campaña activa o programada.
+     */
+    allowSeries?: boolean;
   }
 ): Promise<PrecheckResult> {
   const config = getConfig();
@@ -190,13 +195,14 @@ export async function precheckCampaignRecipients(
     }
     if (
       !options?.skipMarketingFrequency &&
+      !options?.allowSeries &&
       c.last_marketing_at &&
       new Date(c.last_marketing_at).getTime() > freqCutoffMs
     ) {
       recordExcluded(id, "frecuencia_marketing");
       continue;
     }
-    if (activeCampaignContacts.has(id)) {
+    if (!options?.allowSeries && activeCampaignContacts.has(id)) {
       recordExcluded(id, "en_otra_campana_activa");
       continue;
     }
