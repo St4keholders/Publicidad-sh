@@ -146,3 +146,53 @@ export function computeEffectiveDailyCap(params: {
 
   return Math.max(0, Math.min(target, params.globalCap, safePortfolio));
 }
+
+/**
+ * Fechas de inicio de una serie (varias plantillas, una por día): la primera en `firstStart` (o ya),
+ * y cada siguiente el próximo día de envío permitido que no sea festivo, a la hora de inicio del horario.
+ * Hora Colombia (UTC-5, sin horario de verano).
+ */
+export function computeSequenceStarts(params: {
+  count: number;
+  firstStart: Date | null;
+  windowStart: string;
+  /** Hora de cierre (HH:MM). Si se lanza "ya" después del cierre, el día 1 real es el siguiente día de envío. */
+  windowEnd?: string;
+  sendDays: number[];
+  isHoliday?: (yyyyMmDd: string) => boolean;
+  now?: Date;
+}): Array<Date | null> {
+  const [wh, wm] = params.windowStart.split(":").map(Number);
+  const out: Array<Date | null> = [params.firstStart];
+  const ref = params.firstStart || params.now || new Date();
+  const bogota = new Date(ref.getTime() - 5 * 60 * 60 * 1000);
+  let cursor = new Date(Date.UTC(bogota.getUTCFullYear(), bogota.getUTCMonth(), bogota.getUTCDate()));
+  const allowed = (d: Date) =>
+    params.sendDays.includes(d.getUTCDay()) && !params.isHoliday?.(d.toISOString().slice(0, 10));
+
+  // Lanzada "ya": si hoy no se envía o ya pasó el cierre, el primer envío real es el próximo día permitido.
+  if (!params.firstStart) {
+    const [eh, em] = (params.windowEnd || "23:59").split(":").map(Number);
+    const minutesNow = bogota.getUTCHours() * 60 + bogota.getUTCMinutes();
+    if (!allowed(cursor) || minutesNow >= (eh || 0) * 60 + (em || 0)) {
+      let guard = 0;
+      do {
+        cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+        guard++;
+      } while (guard < 30 && !allowed(cursor));
+    }
+  }
+  for (let i = 1; i < params.count; i++) {
+    let guard = 0;
+    do {
+      cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+      guard++;
+    } while (guard < 30 && !allowed(cursor));
+    out.push(
+      new Date(
+        Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), cursor.getUTCDate(), (wh || 8) + 5, wm || 0)
+      )
+    );
+  }
+  return out;
+}

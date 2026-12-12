@@ -6,11 +6,13 @@ import type { BrandKey } from "@/components/ui/BrandBadge";
 import type { TemplateRecord } from "@/components/dashboard/plantillas/TemplateBuilderModal";
 import { TemplatePhonePreview } from "@/components/dashboard/plantillas/TemplatePhonePreview";
 import {
+  computeSequenceStarts,
   dailyLimitFromPercent,
   estimateCampaignCompletion,
   type PrecheckResult,
 } from "@/lib/campaigns/schedule";
 import { formatEstimatedCost } from "@/lib/utils/format-colombia";
+import { isColombiaHoliday } from "@/lib/calendar/colombia-holidays";
 import type { ContactFilters } from "@/lib/contacts/query";
 
 interface BrandOption {
@@ -145,7 +147,10 @@ export function CampaignWizardModal({
   const [sampleContact, setSampleContact] = useState<Record<string, unknown> | null>(null);
 
   // 3 · Mensaje
-  const [templateId, setTemplateId] = useState("");
+  // Plantillas en orden: la 1 sale el primer día, la 2 el siguiente día de envío, etc.
+  const [templateIds, setTemplateIds] = useState<string[]>([]);
+  const [previewId, setPreviewId] = useState("");
+  const templateId = templateIds[0] || "";
   const [varMapping, setVarMapping] = useState<Record<string, { field: string; fallback: string }>>(
     {}
   );
@@ -177,11 +182,28 @@ export function CampaignWizardModal({
     () => templates.filter((t) => t.brand_id === brandId && t.status === "APPROVED"),
     [templates, brandId]
   );
-  const selectedTemplate = approvedTemplates.find((t) => t.id === templateId) || null;
-  const quickReplyButtons = useMemo(
-    () => (selectedTemplate?.buttons || []).filter((b) => b.type === "QUICK_REPLY"),
-    [selectedTemplate]
+  const selectedTemplates = useMemo(
+    () =>
+      templateIds
+        .map((id) => approvedTemplates.find((t) => t.id === id))
+        .filter((t): t is TemplateRecord => Boolean(t)),
+    [templateIds, approvedTemplates]
   );
+  const isSequence = selectedTemplates.length > 1;
+  const selectedTemplate =
+    approvedTemplates.find((t) => t.id === previewId && templateIds.includes(t.id)) || selectedTemplates[0] || null;
+  const quickReplyButtons = useMemo(() => {
+    const seen = new Set<string>();
+    return selectedTemplates
+      .flatMap((t) => t.buttons || [])
+      .filter((b) => b.type === "QUICK_REPLY" && !seen.has(b.text) && seen.add(b.text) !== undefined);
+  }, [selectedTemplates]);
+  const mergedVariables = useMemo(() => {
+    const seen = new Set<string>();
+    return selectedTemplates
+      .flatMap((t) => t.variables || [])
+      .filter((v) => !seen.has(v.name) && seen.add(v.name) !== undefined);
+  }, [selectedTemplates]);
 
   const audiencePayload = useMemo(() => {
     if (audienceMode === "ids") {
@@ -208,7 +230,7 @@ export function CampaignWizardModal({
         body: JSON.stringify({
           ...audiencePayload,
           template_id: templateId || undefined,
-          allow_series: allowSeries || undefined,
+          allow_series: allowSeries || templateIds.length > 1 || undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -239,22 +261,44 @@ export function CampaignWizardModal({
     return () => clearTimeout(t);
   }, [audiencePayload, step, allowSeries]);
 
-  function selectTemplate(tpl: TemplateRecord) {
-    setTemplateId(tpl.id);
-    const nextMap: Record<string, { field: string; fallback: string }> = {};
-    for (const v of tpl.variables || []) {
-      nextMap[v.name] = { field: v.field || "first_name", fallback: v.example || "hola" };
-    }
-    setVarMapping(nextMap);
+  /** Marca o desmarca una plantilla. El orden en que se marcan es el orden de envío (un día cada una). */
+  function toggleTemplate(tpl: TemplateRecord) {
+    const isSelected = templateIds.includes(tpl.id);
+    const next = isSelected ? templateIds.filter((id) => id !== tpl.id) : [...templateIds, tpl.id];
+    setTemplateIds(next);
+    setPreviewId(isSelected ? next[0] || "" : tpl.id);
+    if (!isSelected && next.length > 1) setPercent(100);
 
-    const nextActions: Record<string, string> = {};
-    for (const b of tpl.buttons || []) {
-      if (b.type === "QUICK_REPLY") {
-        const lower = b.text.toLowerCase().trim();
-        nextActions[b.text] = lower === "no me interesa" ? "opt_out" : "continue_objective";
+    const chosen = next
+      .map((id) => approvedTemplates.find((t) => t.id === id))
+      .filter((t): t is TemplateRecord => Boolean(t));
+    setVarMapping((prev) => {
+      const map: Record<string, { field: string; fallback: string }> = {};
+      for (const v of chosen.flatMap((t) => t.variables || [])) {
+        map[v.name] = prev[v.name] || { field: v.field || "first_name", fallback: v.example || "hola" };
       }
-    }
-    setButtonActions(nextActions);
+      return map;
+    });
+    setButtonActions((prev) => {
+      const actions: Record<string, string> = {};
+      for (const b of chosen.flatMap((t) => t.buttons || [])) {
+        if (b.type !== "QUICK_REPLY") continue;
+        const lower = b.text.toLowerCase().trim();
+        actions[b.text] = prev[b.text] || (lower === "no me interesa" ? "opt_out" : "continue_objective");
+      }
+      return actions;
+    });
+  }
+
+  function moveTemplate(id: string, dir: -1 | 1) {
+    setTemplateIds((prev) => {
+      const i = prev.indexOf(id);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
   }
 
   const sendableCount =
@@ -293,6 +337,24 @@ export function CampaignWizardModal({
     usdCopRate ?? undefined
   );
 
+  const sequenceDates = useMemo(
+    () =>
+      computeSequenceStarts({
+        count: Math.max(1, selectedTemplates.length),
+        firstStart: startMode === "scheduled" ? startDateObj : null,
+        windowStart: toHHMM(fromHour),
+        windowEnd: toHHMM(toHour),
+        sendDays,
+        isHoliday: isColombiaHoliday,
+        now: new Date(openedAtMs),
+      }),
+    [selectedTemplates.length, startMode, startDateObj, fromHour, toHour, sendDays, openedAtMs]
+  );
+  const fmtDay = (d: Date | null) =>
+    d
+      ? d.toLocaleString("es-CO", { timeZone: "America/Bogota", weekday: "long", day: "numeric", month: "long" })
+      : "apenas la lances";
+
   const scheduledInPast = startMode === "scheduled" && startDateObj.getTime() <= openedAtMs;
   const todayBogota = new Date(openedAtMs - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
@@ -324,6 +386,7 @@ export function CampaignWizardModal({
           brand_id: brandId,
           objective,
           template_id: templateId,
+          template_ids: templateIds,
           launch_mode: "running",
           audience: audiencePayload,
           schedule: {
@@ -381,7 +444,7 @@ export function CampaignWizardModal({
       return;
     }
     if (step === 3) {
-      if (!templateId) {
+      if (templateIds.length === 0) {
         setError("Elige una plantilla aprobada por Meta.");
         return;
       }
@@ -493,7 +556,7 @@ export function CampaignWizardModal({
                       type="button"
                       onClick={() => {
                         setBrandId(b.id);
-                        setTemplateId("");
+                        setTemplateIds([]);
                         setPrecheck(null);
                       }}
                       className={`py-2 px-3 text-[13px] font-medium rounded-[6px] border ${
@@ -641,27 +704,75 @@ export function CampaignWizardModal({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {approvedTemplates.map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={() => selectTemplate(tpl)}
-                          className={`w-full ${card(templateId === tpl.id)}`}
-                        >
-                          <div className="text-[13px] font-semibold text-[#0A0A0A]">{tpl.name}</div>
-                          <div className="text-[12px] text-[#525252] mt-0.5 line-clamp-2">{tpl.body}</div>
-                        </button>
-                      ))}
+                      <p className="text-[12px] text-[#525252]">
+                        Marca una o varias. Si marcas varias, se envía <strong>una por día</strong> al mismo público, en el
+                        orden en que las marques. Toca otra vez para quitarla.
+                      </p>
+                      {approvedTemplates.map((tpl) => {
+                        const order = templateIds.indexOf(tpl.id);
+                        const isSel = order >= 0;
+                        return (
+                          <div key={tpl.id} className={`flex items-stretch gap-2 ${card(isSel)} p-0`}>
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={isSel}
+                              aria-label={`Plantilla ${tpl.name}`}
+                              onClick={() => toggleTemplate(tpl)}
+                              className="flex-1 flex items-start gap-2.5 p-3 text-left"
+                            >
+                              <span
+                                className={`mt-0.5 shrink-0 h-5 min-w-5 px-1 rounded-[4px] border text-[11px] font-semibold flex items-center justify-center tabular-nums ${
+                                  isSel ? "bg-[#0A0A0A] border-[#0A0A0A] text-white" : "border-[#D4D4D4] text-transparent"
+                                }`}
+                              >
+                                {isSel ? (isSequence ? order + 1 : "✓") : "·"}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-[13px] font-semibold text-[#0A0A0A]">
+                                  {tpl.name}
+                                  {isSel && isSequence && (
+                                    <span className="ml-2 text-[11px] font-medium text-[#525252]">Día {order + 1}</span>
+                                  )}
+                                </span>
+                                <span className="block text-[12px] text-[#525252] mt-0.5 line-clamp-2">{tpl.body}</span>
+                              </span>
+                            </button>
+                            {isSel && isSequence && (
+                              <div className="flex flex-col justify-center gap-1 pr-2">
+                                <button
+                                  type="button"
+                                  aria-label={`Subir ${tpl.name}`}
+                                  disabled={order === 0}
+                                  onClick={() => moveTemplate(tpl.id, -1)}
+                                  className="h-6 w-6 text-[12px] border border-[#E5E5E5] rounded-[4px] bg-white disabled:opacity-30"
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Bajar ${tpl.name}`}
+                                  disabled={order === templateIds.length - 1}
+                                  onClick={() => moveTemplate(tpl.id, 1)}
+                                  className="h-6 w-6 text-[12px] border border-[#E5E5E5] rounded-[4px] bg-white disabled:opacity-30"
+                                >
+                                  ↓
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
 
-                {selectedTemplate && (selectedTemplate.variables || []).length > 0 && (
+                {mergedVariables.length > 0 && (
                   <div className="p-3 bg-[#FAFAFA] border border-[#E5E5E5] rounded-[6px] space-y-2.5">
                     <div className="text-[12px] font-semibold text-[#0A0A0A]">
                       Datos que se llenan en el mensaje
                     </div>
-                    {(selectedTemplate.variables || []).map((v) => (
+                    {mergedVariables.map((v) => (
                       <div key={v.name} className="grid grid-cols-3 gap-2 items-center">
                         <span className="text-[12px] text-[#0A0A0A] font-medium">{`{{${v.name}}}`}</span>
                         <select
@@ -996,9 +1107,39 @@ export function CampaignWizardModal({
                   <strong>
                     {startMode === "now" ? "apenas la lances (dentro del horario)" : formatStart(startDate, startHour)}
                   </strong>
-                  . Termina aprox. el <strong>{estimate.estimatedEndFormatted}</strong> ({estimate.businessDays}{" "}
-                  {estimate.businessDays === 1 ? "día" : "días"} de envío).
+                  {isSequence ? (
+                    <>
+                      . Último mensaje de la serie: <strong>{fmtDay(sequenceDates[sequenceDates.length - 1])}</strong>.
+                    </>
+                  ) : (
+                    <>
+                      . Termina aprox. el <strong>{estimate.estimatedEndFormatted}</strong> ({estimate.businessDays}{" "}
+                      {estimate.businessDays === 1 ? "día" : "días"} de envío).
+                    </>
+                  )}
                 </p>
+                {isSequence && (
+                  <div className="pt-1" data-testid="sequence-plan">
+                    <div className="font-medium">Serie de {selectedTemplates.length} mensajes, uno por día:</div>
+                    <ol className="mt-1 space-y-0.5 text-[12px]">
+                      {selectedTemplates.map((t, i) => (
+                        <li key={t.id}>
+                          <span className="tabular-nums">Día {i + 1}</span> · {fmtDay(sequenceDates[i])} ·{" "}
+                          <strong>{t.name}</strong>
+                        </li>
+                      ))}
+                    </ol>
+                    {percent < 100 && (
+                      <p className="text-[12px] text-[#B45309] mt-1">
+                        Con menos de 100 % cada mensaje tarda varios días y se cruzan entre sí. Para una serie usa 100 %.
+                      </p>
+                    )}
+                    <p className="text-[12px] text-[#525252] mt-1">
+                      Cada día queda como un envío aparte en la lista, para ver sus resultados por separado. Quien
+                      oprima &quot;No me interesa&quot; no recibe los siguientes.
+                    </p>
+                  </div>
+                )}
                 {estimatedCost && <p className="text-[12px] text-[#525252]">Costo estimado en Meta: {estimatedCost}</p>}
                 <p className="text-[12px] text-[#525252] flex items-start gap-1.5">
                   <AlertCircle size={14} strokeWidth={1.5} className="shrink-0 mt-0.5" />
@@ -1055,7 +1196,13 @@ export function CampaignWizardModal({
                   <Rocket size={16} strokeWidth={1.5} />
                 )}
                 <span>
-                  {loading ? "Guardando..." : startMode === "scheduled" ? "Programar campaña" : "Lanzar campaña"}
+                  {loading
+                    ? "Guardando..."
+                    : isSequence
+                      ? `Programar serie de ${selectedTemplates.length}`
+                      : startMode === "scheduled"
+                        ? "Programar campaña"
+                        : "Lanzar campaña"}
                 </span>
               </button>
             )}

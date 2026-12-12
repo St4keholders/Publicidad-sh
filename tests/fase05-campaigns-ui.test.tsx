@@ -50,6 +50,26 @@ describe("Fase 05 · UI asistente de campaña y detalle de campaña (jsdom)", ()
             synced_at: null,
             created_at: new Date().toISOString(),
           },
+          {
+            id: "tpl-2",
+            brand_id: "b1",
+            name: "mirentaya_dia_dos",
+            language: "es",
+            category: "MARKETING",
+            type: "standard",
+            status: "APPROVED",
+            quality: "GREEN",
+            header: { type: "none" },
+            body: "Hola, desde Mirentaya otra vez.",
+            footer: null,
+            buttons: [{ type: "QUICK_REPLY", text: "No me interesa" }],
+            variables: [],
+            meta_template_id: "124",
+            rejected_reason: null,
+            submitted_at: null,
+            synced_at: null,
+            created_at: "2026-11-29T00:00:00Z",
+          },
         ]}
         contactFields={[]}
         portfolioLimit={250}
@@ -67,7 +87,14 @@ describe("Fase 05 · UI asistente de campaña y detalle de campaña (jsdom)", ()
     expect(await screen.findByText(/1000 contactos recibirán el mensaje/i)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Es parte de una serie" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 3
-    fireEvent.click(screen.getByText("mirentaya_aprobada"));
+    // Marcar, desmarcar y volver a marcar
+    const t1 = screen.getByRole("checkbox", { name: "Plantilla mirentaya_aprobada" });
+    fireEvent.click(t1);
+    expect(t1).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(t1);
+    expect(t1).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(t1);
+    expect(t1).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByRole("button", { name: "Siguiente" })); // paso 4
 
     // 10 % de 1000 = 100 por día (por defecto)
@@ -135,5 +162,48 @@ describe("Fase 05 · UI asistente de campaña y detalle de campaña (jsdom)", ()
     expect(screen.getByText("Clics por botón")).toBeInTheDocument();
     expect(screen.getByText("Sofía Pérez")).toBeInTheDocument();
     expect(screen.getByText("Campaña lanzada.")).toBeInTheDocument();
+  });
+
+  it("con varias plantillas arma una serie de un mensaje por día", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        precheck: { totalCandidates: 50, sendableIds: Array.from({ length: 50 }, (_, i) => `c-${i}`), excluded: [], countsByReason: {} },
+        sampleContact: null,
+      }),
+    }) as unknown as typeof fetch;
+    const tpl = (id: string, name: string) => ({
+      id, brand_id: "b2", name, language: "es", category: "UTILITY", type: "standard", status: "APPROVED", quality: "GREEN",
+      header: { type: "none" as const }, body: `Hola, te escribe 11Diez (${name})`, footer: null,
+      buttons: [{ type: "QUICK_REPLY" as const, text: "No me interesa" }], variables: [], meta_template_id: id,
+      rejected_reason: null, submitted_at: null, synced_at: null,
+    });
+    render(
+      <CampaignWizardModal
+        brands={[{ id: "b2", key: "11diez", name: "11DIEZ" }]}
+        templates={[tpl("a", "kontalid"), tpl("b", "dr210"), tpl("c", "alegra")] as never}
+        contactFields={[]}
+        portfolioLimit={250}
+        priceUsd={null}
+        usdCopRate={null}
+        onClose={() => {}}
+        onCreated={() => {}}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("Nombre de la campaña"), { target: { value: "Serie" } });
+    fireEvent.click(screen.getByRole("button", { name: "Siguiente" }));
+    expect(await screen.findByText(/50 contactos recibirán el mensaje/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Siguiente" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Plantilla kontalid" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Plantilla alegra" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Plantilla dr210" }));
+    // Reordenar: subir dr210 antes de alegra
+    fireEvent.click(screen.getByRole("button", { name: "Subir dr210" }));
+    fireEvent.click(screen.getByRole("button", { name: "Siguiente" }));
+    const plan = await screen.findByTestId("sequence-plan");
+    expect(plan.textContent).toMatch(/Serie de 3 mensajes/);
+    expect(plan.textContent!.indexOf("dr210")).toBeLessThan(plan.textContent!.indexOf("alegra"));
+    expect(screen.getByRole("button", { name: /Programar serie de 3/ })).toBeInTheDocument();
   });
 });
