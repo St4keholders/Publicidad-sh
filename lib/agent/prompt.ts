@@ -22,6 +22,7 @@ export interface PromptKnowledgeItem {
 export interface PromptConversationContext {
   campaignName?: string | null;
   campaignObjective?: string | null;
+  campaignMessage?: string | null;
   buttonClicked?: string | null;
   contact?: {
     first_name?: string | null;
@@ -351,6 +352,11 @@ export function compileSystemPrompt(params: {
   if (context?.campaignName) {
     ctxLines.push(
       `- Campaña activa: ${context.campaignName}${context.campaignObjective ? ` (objetivo: ${context.campaignObjective})` : ""}.`
+    );
+  }
+  if (context?.campaignMessage) {
+    ctxLines.push(
+      `- Mensaje de campaña que recibió el contacto (responde sobre ESTE mensaje; si pide "más info", amplía sobre lo que dice aquí usando el conocimiento verificado):\n"""\n${context.campaignMessage.slice(0, 1200)}\n"""`
     );
   }
   if (context?.buttonClicked) {

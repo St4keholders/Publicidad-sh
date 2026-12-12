@@ -52,6 +52,8 @@ export interface ResolvedBrand {
   campaignId: string | null;
   campaignName: string | null;
   campaignObjective: string | null;
+  /** Texto de la plantilla que recibió el contacto en esa campaña (para entender "Quiero más info"). */
+  campaignMessage?: string | null;
   campaignAgentMode: "auto" | "suggest" | "off" | null;
   buttonClicked: string | null;
   multipleBrands: Array<{ id: string; key: BrandKey; name: string }>;
@@ -73,7 +75,9 @@ export async function resolveConversationBrand(
   const [recentRecipientRes, convRes, contactBrandsRes, allBrandsRes] = await Promise.all([
     supabase
       .from("campaign_recipients")
-      .select("campaign_id, button_clicked, campaigns(id, name, objective, brand_id, agent_mode)")
+      .select(
+        "campaign_id, button_clicked, campaigns(id, name, objective, brand_id, agent_mode, templates(name, body, header))"
+      )
       .eq("contact_id", contactId)
       .in("status", ["sent", "delivered", "read", "replied"])
       .order("updated_at", { ascending: false })
@@ -103,6 +107,7 @@ export async function resolveConversationBrand(
     objective: string;
     brand_id: string;
     agent_mode: "auto" | "suggest" | "off" | null;
+    templates?: { name: string; body: string; header: { type?: string; text?: string } | null } | null;
   } | null;
 
   if (!options?.skipCampaign && recentCamp && brandsMap.has(recentCamp.brand_id)) {
@@ -121,6 +126,11 @@ export async function resolveConversationBrand(
       campaignId: recentCamp.id,
       campaignName: recentCamp.name,
       campaignObjective: recentCamp.objective,
+      campaignMessage: recentCamp.templates
+        ? [recentCamp.templates.header?.type === "text" ? recentCamp.templates.header.text : null, recentCamp.templates.body]
+            .filter(Boolean)
+            .join("\n")
+        : null,
       campaignAgentMode: recentCamp.agent_mode,
       buttonClicked: recentRecipientRes.data?.button_clicked || null,
       multipleBrands: [],
@@ -453,6 +463,7 @@ async function runAgentConversationCore(
     context: {
       campaignName: resolved.campaignName,
       campaignObjective: resolved.campaignObjective,
+      campaignMessage: resolved.campaignMessage || null,
       buttonClicked: resolved.buttonClicked,
       contact: contact
         ? {

@@ -50,3 +50,18 @@ describe("Memoria con una sección inválida", () => {
     expect(parsed.objective.secondary).toBe("");
   });
 });
+
+import { compileSystemPrompt as compilePrompt } from "@/lib/agent/prompt";
+import { brandMemorySchema as memSchema } from "@/lib/agent/memory-types";
+describe("Contexto del mensaje de campaña", () => {
+  it("el prompt incluye el texto de la plantilla que recibió el contacto", () => {
+    const p = compilePrompt({
+      brandKey: "11diez",
+      brandName: "11DIEZ",
+      brandMemory: memSchema.parse({}),
+      context: { campaignName: "Serie 1/4", campaignMessage: "Beneficio de Kontalid: código 11Diez20", buttonClicked: "Quiero más info" },
+    });
+    expect(p).toMatch(/Mensaje de campaña que recibió el contacto/);
+    expect(p).toMatch(/Beneficio de Kontalid: código 11Diez20/);
+  });
+});
