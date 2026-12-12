@@ -10,10 +10,11 @@ export const CONSENT_SOURCES = [
   { value: "venta", label: "Venta" },
   { value: "servicio_prestado", label: "Servicio prestado" },
   { value: "contacto_de_colega", label: "Contacto de un colega" },
+  { value: "visita_comercial", label: "Visita presencial del equipo comercial" },
 ] as const;
 
 export const consentSchema = z.object({
-  consent_source: z.enum(["evento", "venta", "servicio_prestado", "contacto_de_colega"], {
+  consent_source: z.enum(["evento", "venta", "servicio_prestado", "contacto_de_colega", "visita_comercial"], {
     message: "Debes seleccionar el origen del consentimiento.",
   }),
   consent_obtained_by: z

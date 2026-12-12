@@ -288,7 +288,7 @@ export function CampaignDetailView({
                 className="inline-flex items-center gap-1 h-9 px-3 text-[13px] font-medium text-white bg-[#0A0A0A] rounded-[6px]"
               >
                 <Play size={16} strokeWidth={1.5} />
-                <span>Reanudar</span>
+                <span>{campaign.status === "draft" ? "Lanzar" : "Reanudar"}</span>
               </button>
             )
           )}

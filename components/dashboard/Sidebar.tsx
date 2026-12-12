@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { MessageSquare, Megaphone, Users, Calendar, Brain, LogOut } from "lucide-react";
+import { MessageSquare, Megaphone, Users, Calendar, Brain, Bot, LogOut } from "lucide-react";
 import { logoutAction } from "@/app/auth/actions";
 
 interface SidebarProps {
@@ -15,6 +15,7 @@ const navItems = [
   { name: "Contactos", href: "/dashboard/contactos", icon: Users },
   { name: "Calendario", href: "/dashboard/calendario", icon: Calendar },
   { name: "Memoria del agente", href: "/dashboard/memoria", icon: Brain },
+  { name: "Copiloto", href: "/dashboard/copiloto", icon: Bot },
 ];
 
 export function Sidebar({ userEmail }: SidebarProps) {

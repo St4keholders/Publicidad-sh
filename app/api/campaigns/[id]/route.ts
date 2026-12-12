@@ -94,6 +94,13 @@ export async function PATCH(
   }
 
   if (body.action === "resume") {
+    // Un borrador con fecha de inicio futura queda programado; si no, arranca.
+    const startAt = ((camp.schedule || {}) as { start_at?: string | null }).start_at;
+    if (camp.status === "draft" && startAt && new Date(startAt).getTime() > Date.now()) {
+      await admin.from("campaigns").update({ status: "scheduled", updated_at: now }).eq("id", id);
+      await appendCampaignTimeline(admin, id, "scheduled", "Borrador programado desde el panel.");
+      return NextResponse.json({ ok: true, status: "scheduled" });
+    }
     await admin
       .from("campaigns")
       .update({
