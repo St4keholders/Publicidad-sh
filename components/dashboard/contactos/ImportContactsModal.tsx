@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Upload, X, Plus, CheckCircle2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Upload, X, CheckCircle2, AlertTriangle } from "lucide-react";
 import {
   CONSENT_SOURCES,
   type ColumnMapping,
@@ -23,6 +23,69 @@ interface ContactFieldItem {
   type: string;
 }
 
+/** Campos fijos de un contacto a los que se puede llevar una columna del archivo. */
+const STANDARD_TARGETS = [
+  { value: "phone", label: "Celular / WhatsApp" },
+  { value: "first_name", label: "Nombre" },
+  { value: "last_name", label: "Apellido" },
+  { value: "full_name", label: "Nombre completo" },
+  { value: "company", label: "Empresa o colegio" },
+  { value: "role", label: "Cargo" },
+  { value: "city", label: "Ciudad" },
+  { value: "email", label: "Correo" },
+  { value: "notes", label: "Notas" },
+] as const;
+type StandardTarget = (typeof STANDARD_TARGETS)[number]["value"];
+const NEW_FIELD = "__nuevo__";
+
+const STATUS_LABELS: Record<string, string> = {
+  valid: "Se importa",
+  duplicate_in_file: "Repetido en el archivo",
+  landline: "Teléfono fijo (sin WhatsApp)",
+  invalid: "Teléfono inválido",
+};
+
+const norm = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
+
+/** Columna → destino ("" = no importar, "phone", "custom:clave"…). */
+export function targetsFromMapping(
+  headers: string[],
+  mapping: ColumnMapping,
+  fields: Array<{ key: string; label: string }>
+): Record<string, string> {
+  const targets: Record<string, string> = Object.fromEntries(headers.map((h) => [h, ""]));
+  for (const t of STANDARD_TARGETS) {
+    const col = mapping[t.value];
+    if (col && col in targets && !targets[col]) targets[col] = t.value;
+  }
+  for (const [key, col] of Object.entries(mapping.custom || {})) {
+    if (col && col in targets && !targets[col]) targets[col] = `custom:${key}`;
+  }
+  // Columnas que se llaman igual que un campo personalizado (ej. "segmento" o "Sector").
+  for (const h of headers) {
+    if (targets[h]) continue;
+    const f = fields.find((x) => norm(x.key) === norm(h) || norm(x.label) === norm(h));
+    if (f && !Object.values(targets).includes(`custom:${f.key}`)) targets[h] = `custom:${f.key}`;
+  }
+  return targets;
+}
+
+export function mappingFromTargets(targets: Record<string, string>): ColumnMapping {
+  const mapping: ColumnMapping = { phone: "", custom: {} };
+  for (const [col, target] of Object.entries(targets)) {
+    if (!target) continue;
+    if (target.startsWith("custom:")) mapping.custom![target.slice(7)] = col;
+    else mapping[target as StandardTarget] = col;
+  }
+  return mapping;
+}
+
 interface ImportContactsModalProps {
   brands: BrandOption[];
   contactFields: ContactFieldItem[];
@@ -40,12 +103,12 @@ export function ImportContactsModal({
   const [fileName, setFileName] = useState("");
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<Array<Record<string, string>>>([]);
-  const [mapping, setMapping] = useState<ColumnMapping>({ phone: "", custom: {} });
+  const [targets, setTargets] = useState<Record<string, string>>({});
+  const mapping = useMemo(() => mappingFromTargets(targets), [targets]);
   const [fields, setFields] = useState<ContactFieldItem[]>(initialFields);
-
-  // Nuevo campo personalizado inline (Paso 2)
-  const [newFieldLabel, setNewFieldLabel] = useState("");
-  const [newFieldType, setNewFieldType] = useState<"text" | "number" | "select" | "date">("text");
+  const [creatingField, setCreatingField] = useState<string | null>(null);
+  // Campos personalizados que no repiten un campo fijo (ej. "Cargo").
+  const customOptions = fields.filter((f) => !STANDARD_TARGETS.some((t) => norm(t.label) === norm(f.label)));
 
   // Marca y consentimiento (Paso 3 - obligatorio §6.1)
   const [brandId, setBrandId] = useState(brands[0]?.id || "");
@@ -83,24 +146,50 @@ export function ImportContactsModal({
       setFileName(data.fileName || file.name);
       setHeaders(data.headers || []);
       setRows(data.rows || []);
-      setMapping(data.suggestedMapping || { phone: "", custom: {} });
+      setTargets(targetsFromMapping(data.headers || [], data.suggestedMapping || { phone: "", custom: {} }, fields));
       setStep(2);
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleCreateField() {
-    if (!newFieldLabel.trim()) return;
+  /** Asigna un destino a una columna; un campo fijo solo puede venir de una columna. */
+  async function handleTarget(column: string, value: string) {
     setError(null);
-    try {
-      const res = await createContactFieldAction({ label: newFieldLabel.trim(), type: newFieldType });
-      setFields((prev) => [...prev, res.field]);
-      setNewFieldLabel("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo crear el campo.");
+    let target = value;
+    if (value === NEW_FIELD) {
+      setCreatingField(column);
+      try {
+        const res = await createContactFieldAction({ label: column, type: "text" });
+        setFields((prev) => (prev.some((f) => f.key === res.field.key) ? prev : [...prev, res.field]));
+        target = `custom:${res.field.key}`;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "No se pudo crear el campo.");
+        return;
+      } finally {
+        setCreatingField(null);
+      }
     }
+    setTargets((prev) => {
+      const next = { ...prev };
+      if (target) for (const k of Object.keys(next)) if (next[k] === target) next[k] = "";
+      next[column] = target;
+      return next;
+    });
   }
+
+  const samples = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const h of headers) {
+      out[h] = rows
+        .map((r) => (r[h] || "").trim())
+        .filter((v, i, all) => v && all.indexOf(v) === i)
+        .slice(0, 2)
+        .map((v) => (v.length > 38 ? `${v.slice(0, 38)}…` : v))
+        .join(" · ");
+    }
+    return out;
+  }, [headers, rows]);
 
   async function handleLoadPreview() {
     setError(null);
@@ -199,9 +288,9 @@ export function ImportContactsModal({
             </h3>
             <p className="text-[12px] text-[#525252] mt-0.5">
               {step === 1 && "Sube un archivo CSV o XLSX."}
-              {step === 2 && "Mapea las columnas del archivo a los campos de Stakeholders."}
-              {step === 3 && "Elige la marca destino y registra el origen del consentimiento."}
-              {step === 4 && "Revisa el resumen de normalización E.164 (+57) y confirma."}
+              {step === 2 && "Dinos qué es cada columna de tu archivo. Lo que dejes en “No importar” se ignora."}
+              {step === 3 && "Elige la marca y de dónde salieron estos contactos."}
+              {step === 4 && "Revisa cuántos se importan y confirma."}
             </p>
           </div>
           <button
@@ -244,110 +333,74 @@ export function ImportContactsModal({
           )}
 
           {step === 2 && (
-            <div className="space-y-4">
+            <div className="space-y-3">
               <div className="text-[12px] text-[#525252] bg-[#FAFAFA] px-3 py-2 rounded-[6px] border border-[#E5E5E5]">
                 Archivo: <strong className="text-[#0A0A0A]">{fileName}</strong> ·{" "}
-                <span className="tabular-nums">{rows.length}</span> filas detectadas
+                <span className="tabular-nums">{rows.length}</span> filas
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {(
-                  [
-                    { key: "phone", label: "Teléfono / Celular (obligatorio)" },
-                    { key: "first_name", label: "Nombre" },
-                    { key: "last_name", label: "Apellido" },
-                    { key: "full_name", label: "Nombre completo (si viene en una columna)" },
-                    { key: "company", label: "Empresa o colegio" },
-                    { key: "role", label: "Cargo" },
-                    { key: "city", label: "Ciudad" },
-                    { key: "email", label: "Correo electrónico" },
-                  ] as const
-                ).map((field) => (
-                  <div key={field.key}>
-                    <label className="block text-[12px] font-medium text-[#525252] mb-1">
-                      {field.label}
-                    </label>
-                    <select
-                      value={(mapping[field.key] as string) || ""}
-                      onChange={(e) =>
-                        setMapping((prev) => ({ ...prev, [field.key]: e.target.value || undefined }))
-                      }
-                      className="w-full h-9 px-2.5 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
-                    >
-                      <option value="">No mapear</option>
-                      {headers.map((h) => (
-                        <option key={h} value={h}>
-                          {h}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ))}
-              </div>
+              {!mapping.phone && (
+                <div className="flex items-center gap-2 p-2.5 rounded-[6px] bg-[#B45309]/5 border border-[#B45309]/20 text-[12px] text-[#B45309]">
+                  <AlertTriangle size={14} strokeWidth={1.5} />
+                  Elige cuál columna tiene el celular o WhatsApp. Sin eso no se puede importar.
+                </div>
+              )}
 
-              {/* Campos personalizados */}
-              <div className="border-t border-[#E5E5E5] pt-3 space-y-3">
-                <div className="text-[13px] font-semibold text-[#0A0A0A]">
-                  Campos personalizados
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {fields.map((cf) => (
-                    <div key={cf.key}>
-                      <label className="block text-[12px] font-medium text-[#525252] mb-1">
-                        {cf.label}
-                      </label>
-                      <select
-                        value={mapping.custom?.[cf.key] || ""}
-                        onChange={(e) =>
-                          setMapping((prev) => ({
-                            ...prev,
-                            custom: { ...(prev.custom || {}), [cf.key]: e.target.value },
-                          }))
-                        }
-                        className="w-full h-9 px-2.5 text-[13px] bg-white border border-[#E5E5E5] rounded-[6px]"
-                      >
-                        <option value="">No mapear</option>
-                        {headers.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Crear campo personalizado inline */}
-                <div className="p-3 bg-[#FAFAFA] border border-[#E5E5E5] rounded-[6px] flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    placeholder="Nuevo campo (ej. Estudiantes de grado 11)"
-                    value={newFieldLabel}
-                    onChange={(e) => setNewFieldLabel(e.target.value)}
-                    className="flex-1 min-w-[200px] h-8 px-2.5 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px]"
-                  />
-                  <select
-                    value={newFieldType}
-                    onChange={(e) =>
-                      setNewFieldType(e.target.value as "text" | "number" | "select" | "date")
-                    }
-                    className="h-8 px-2 text-[12px] bg-white border border-[#E5E5E5] rounded-[6px]"
-                  >
-                    <option value="text">Texto</option>
-                    <option value="number">Número</option>
-                    <option value="select">Lista</option>
-                    <option value="date">Fecha</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleCreateField}
-                    className="inline-flex items-center gap-1 h-8 px-2.5 text-[12px] font-medium bg-white border border-[#E5E5E5] rounded-[6px] hover:bg-[#FAFAFA]"
-                  >
-                    <Plus size={16} strokeWidth={1.5} />
-                    <span>Crear campo</span>
-                  </button>
-                </div>
+              <div className="border border-[#E5E5E5] rounded-[6px] overflow-hidden" data-testid="import-columns">
+                <table className="w-full text-left text-[13px]">
+                  <thead className="bg-[#FAFAFA] border-b border-[#E5E5E5] text-[12px] text-[#525252]">
+                    <tr>
+                      <th className="py-2 px-3 font-medium">Columna de tu archivo</th>
+                      <th className="py-2 px-3 font-medium">Ejemplo</th>
+                      <th className="py-2 px-3 font-medium w-[220px]">Guardar como</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E5E5]">
+                    {headers.map((h) => (
+                      <tr key={h} className={targets[h] ? "" : "text-[#A3A3A3]"}>
+                        <td className="py-2 px-3 font-medium">{h}</td>
+                        <td className="py-2 px-3 text-[12px] max-w-[220px] truncate" title={samples[h]}>
+                          {samples[h] || "(vacía)"}
+                        </td>
+                        <td className="py-1.5 px-3">
+                          <select
+                            aria-label={`Guardar columna ${h} como`}
+                            value={targets[h] || ""}
+                            disabled={creatingField === h}
+                            onChange={(e) => handleTarget(h, e.target.value)}
+                            className={`w-full h-8 px-2 text-[13px] bg-white border rounded-[6px] ${
+                              targets[h] ? "border-[#0A0A0A] text-[#0A0A0A]" : "border-[#E5E5E5] text-[#737373]"
+                            }`}
+                          >
+                            <option value="">No importar</option>
+                            <optgroup label="Datos del contacto">
+                              {STANDARD_TARGETS.map((t) => (
+                                <option key={t.value} value={t.value}>
+                                  {t.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                            {customOptions.length > 0 && (
+                              <optgroup label="Campos personalizados">
+                                {customOptions.map((f) => (
+                                  <option key={f.key} value={`custom:${f.key}`}>
+                                    {f.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <option value={NEW_FIELD}>+ Crear campo “{h}”</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
+              <p className="text-[12px] text-[#737373]">
+                Los celulares se pasan a formato +57 y los fijos se descartan solos. Usa “Crear campo” para guardar
+                datos extra (ej. sector) y luego filtrar por ellos en campañas.
+              </p>
             </div>
           )}
 
@@ -355,7 +408,7 @@ export function ImportContactsModal({
             <div className="space-y-4">
               <div>
                 <label className="block text-[12px] font-medium text-[#525252] mb-1.5">
-                  Marca / etiqueta destino
+                  Marca
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   {brands.map((b) => (
@@ -380,7 +433,7 @@ export function ImportContactsModal({
                   htmlFor="consent_source"
                   className="block text-[12px] font-medium text-[#525252] mb-1"
                 >
-                  Origen del consentimiento (obligatorio)
+                  ¿De dónde salieron estos contactos? (obligatorio)
                 </label>
                 <select
                   id="consent_source"
@@ -450,13 +503,13 @@ export function ImportContactsModal({
             <div className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <div className="p-3 border border-[#E5E5E5] rounded-[6px] bg-white">
-                  <div className="text-[12px] text-[#525252]">Válidos (móvil)</div>
+                  <div className="text-[12px] text-[#525252]">Se importan</div>
                   <div className="text-[20px] font-semibold text-[#15803D] tabular-nums">
                     {preview.valid}
                   </div>
                 </div>
                 <div className="p-3 border border-[#E5E5E5] rounded-[6px] bg-white">
-                  <div className="text-[12px] text-[#525252]">Duplicados archivo</div>
+                  <div className="text-[12px] text-[#525252]">Repetidos</div>
                   <div className="text-[20px] font-semibold text-[#B45309] tabular-nums">
                     {preview.duplicatesInFile}
                   </div>
@@ -476,8 +529,8 @@ export function ImportContactsModal({
               </div>
 
               <div className="text-[12px] text-[#525252]">
-                Si un número válido ya existe en la base, se fusionarán sus datos y se agregará la
-                etiqueta de la marca seleccionada sin duplicarlo.
+                Si un celular ya existe en la base no se duplica: se completan sus datos y se le agrega la
+                marca elegida.
               </div>
 
               <div className="border border-[#E5E5E5] rounded-[6px] overflow-hidden max-h-56 overflow-y-auto">
@@ -485,9 +538,9 @@ export function ImportContactsModal({
                   <thead className="bg-[#FAFAFA] border-b border-[#E5E5E5] text-[#525252]">
                     <tr>
                       <th className="py-2 px-3">Fila</th>
-                      <th className="py-2 px-3">Original</th>
-                      <th className="py-2 px-3">Normalizado</th>
-                      <th className="py-2 px-3">Nombre</th>
+                      <th className="py-2 px-3">Teléfono</th>
+                      <th className="py-2 px-3">Queda como</th>
+                      <th className="py-2 px-3">Nombre / empresa</th>
                       <th className="py-2 px-3">Estado</th>
                     </tr>
                   </thead>
@@ -498,9 +551,11 @@ export function ImportContactsModal({
                         <td className="py-1.5 px-3 tabular-nums">{r.rawPhone || "—"}</td>
                         <td className="py-1.5 px-3 tabular-nums">{r.normalizedPhone || "—"}</td>
                         <td className="py-1.5 px-3">
-                          {[r.first_name, r.last_name].filter(Boolean).join(" ") || "—"}
+                          {[r.first_name, r.last_name].filter(Boolean).join(" ") || r.company || "—"}
                         </td>
-                        <td className="py-1.5 px-3">{r.status}</td>
+                        <td className={`py-1.5 px-3 ${r.status === "valid" ? "text-[#15803D]" : "text-[#B45309]"}`}>
+                          {STATUS_LABELS[r.status] || r.status}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

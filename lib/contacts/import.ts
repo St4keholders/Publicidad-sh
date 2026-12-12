@@ -125,7 +125,7 @@ export function autoGuessColumnMapping(headers: string[]): ColumnMapping {
   const phone = find([/tel[eé]fono/, /celular/, /whatsapp/, /phone/, /m[oó]vil/, /wa_id/]);
   const firstName = find([/^nombre$/, /first_name/, /primer.?nombre/]);
   const lastName = find([/apellido/, /last_name/]);
-  const fullName = !firstName ? find([/nombre.?completo/, /contacto/, /^name$/]) : "";
+  const fullName = !firstName ? find([/nombre.?completo/, /contacto/, /^name$/, /gerente/, /due[nñ]o/, /representante/]) : "";
   const company = find([/empresa/, /colegio/, /instituci[oó]n/, /company/, /organizaci[oó]n/]);
   const role = find([/cargo/, /rol/, /puesto/, /role/]);
   const city = find([/ciudad/, /municipio/, /city/]);
