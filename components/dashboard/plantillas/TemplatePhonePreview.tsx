@@ -14,6 +14,8 @@ interface TemplatePhonePreviewProps {
   footer?: string | null;
   buttons: TemplateButton[];
   variables: TemplateVariable[];
+  /** Enlace al archivo real del encabezado (imagen/video/documento), si existe. */
+  mediaUrl?: string | null;
 }
 
 function interpolateExamples(text: string, variables: TemplateVariable[]): string {
@@ -30,6 +32,7 @@ export function TemplatePhonePreview({
   footer,
   buttons,
   variables,
+  mediaUrl,
 }: TemplatePhonePreviewProps) {
   const renderedHeaderText =
     header.type === "text" && header.text
@@ -60,14 +63,23 @@ export function TemplatePhonePreview({
           </div>
         )}
 
-        {header.type === "image" && (
+        {header.type === "image" && mediaUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={mediaUrl} alt={header.file_name || "Imagen de la plantilla"} className="w-full max-h-80 object-cover border-b border-[#E5E5E5]" />
+        )}
+
+        {header.type === "video" && mediaUrl && (
+          <video src={mediaUrl} controls className="w-full max-h-80 bg-black border-b border-[#E5E5E5]" />
+        )}
+
+        {header.type === "image" && !mediaUrl && (
           <div className="h-32 bg-[#FAFAFA] border-b border-[#E5E5E5] flex flex-col items-center justify-center text-[#525252] text-[12px] gap-1">
             <ImageIcon size={20} strokeWidth={1.5} />
             <span>{header.file_name || "Imagen adjunta"}</span>
           </div>
         )}
 
-        {header.type === "video" && (
+        {header.type === "video" && !mediaUrl && (
           <div className="h-32 bg-[#FAFAFA] border-b border-[#E5E5E5] flex flex-col items-center justify-center text-[#525252] text-[12px] gap-1">
             <Video size={20} strokeWidth={1.5} />
             <span>{header.file_name || "Video adjunto"}</span>
@@ -77,7 +89,13 @@ export function TemplatePhonePreview({
         {header.type === "document" && (
           <div className="px-3.5 py-2.5 bg-[#FAFAFA] border-b border-[#E5E5E5] flex items-center gap-2 text-[#0A0A0A] text-[12px]">
             <FileText size={16} strokeWidth={1.5} />
-            <span className="truncate">{header.file_name || "Documento PDF"}</span>
+            {mediaUrl ? (
+              <a href={mediaUrl} target="_blank" rel="noreferrer" className="truncate underline">
+                {header.file_name || "Documento PDF"}
+              </a>
+            ) : (
+              <span className="truncate">{header.file_name || "Documento PDF"}</span>
+            )}
           </div>
         )}
 

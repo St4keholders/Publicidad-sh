@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, RefreshCw, Copy, Edit3 } from "lucide-react";
+import { Plus, RefreshCw, Copy, Edit3, Eye } from "lucide-react";
 import { BrandBadge, StatusBadge, type BrandKey } from "@/components/ui/BrandBadge";
 import {
   TemplateBuilderModal,
   type TemplateRecord,
 } from "@/components/dashboard/plantillas/TemplateBuilderModal";
+import { TemplateViewModal } from "@/components/dashboard/plantillas/TemplateViewModal";
 
 interface BrandOption {
   id: string;
@@ -46,6 +47,15 @@ export function TemplatesTab({ brands, contactFields, initialTemplates }: Templa
   const [brandFilter, setBrandFilter] = useState<string>("all");
   const [editing, setEditing] = useState<TemplateRecord | null>(null);
   const [showBuilder, setShowBuilder] = useState(false);
+  const [viewing, setViewing] = useState<TemplateRecord | null>(null);
+  const fieldLabels: Record<string, string> = {
+    first_name: "Nombre",
+    last_name: "Apellido",
+    company: "Empresa",
+    city: "Ciudad",
+    role: "Cargo",
+    ...Object.fromEntries(contactFields.map((f) => [f.key, f.label])),
+  };
   const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -179,7 +189,13 @@ export function TemplatesTab({ brands, contactFields, initialTemplates }: Templa
                 return (
                   <tr key={tpl.id} className="hover:bg-[#FAFAFA]">
                     <td className="py-2.5 px-3">
-                      <div className="font-medium text-[#0A0A0A]">{tpl.name}</div>
+                      <button
+                        type="button"
+                        onClick={() => setViewing(tpl)}
+                        className="font-medium text-[#0A0A0A] hover:underline text-left"
+                      >
+                        {tpl.name}
+                      </button>
                       <div className="text-[12px] text-[#525252] line-clamp-1 max-w-md">
                         {tpl.body}
                       </div>
@@ -201,6 +217,15 @@ export function TemplatesTab({ brands, contactFields, initialTemplates }: Templa
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViewing(tpl)}
+                          aria-label={`Ver plantilla ${tpl.name}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] text-[#0A0A0A] border border-[#E5E5E5] rounded-[6px] bg-white hover:bg-[#FAFAFA]"
+                        >
+                          <Eye size={14} strokeWidth={1.5} />
+                          <span>Ver</span>
+                        </button>
                         {tpl.status !== "APPROVED" && (
                           <button
                             type="button"
@@ -231,6 +256,30 @@ export function TemplatesTab({ brands, contactFields, initialTemplates }: Templa
           </tbody>
         </table>
       </div>
+
+      {viewing && (
+        <TemplateViewModal
+          template={viewing}
+          brand={viewing.brands || brands.find((b) => b.id === viewing.brand_id)}
+          statusLabel={STATUS_LABELS[viewing.status] || STATUS_LABELS.draft}
+          fieldLabels={fieldLabels}
+          onClose={() => setViewing(null)}
+          onDuplicate={() => {
+            const tpl = viewing;
+            setViewing(null);
+            void handleDuplicate(tpl);
+          }}
+          onEdit={
+            viewing.status !== "APPROVED"
+              ? () => {
+                  setEditing(viewing);
+                  setViewing(null);
+                  setShowBuilder(true);
+                }
+              : undefined
+          }
+        />
+      )}
 
       {showBuilder && (
         <TemplateBuilderModal
