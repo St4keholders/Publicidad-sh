@@ -159,6 +159,25 @@ describe("Copiloto: modos de ejecución", () => {
     expect(res.reply).toBe("Listo, agregué el horario.");
   });
 
+  it("si la URL base es una página web (ej. www.deepseek.com/en), lo dice claro en vez de mostrar HTML", async () => {
+    const { admin } = fakeAdmin();
+    const fetchImpl = (async () =>
+      new Response('<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><HTML><H1>403 ERROR</H1></HTML>', {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      })) as unknown as typeof fetch;
+    const err = await runCopilotTurn({
+      llm: { ...llm, baseUrl: "https://www.deepseek.com/en" },
+      mode: "confirm",
+      ctx: { admin, actorEmail: "a" },
+      history: [{ role: "user", content: "hola" }],
+      fetchImpl,
+    }).catch((e: Error) => e);
+    expect(String(err)).toContain("es una página web, no la API");
+    expect(String(err)).toContain("https://api.deepseek.com");
+    expect(String(err)).not.toContain("DOCTYPE");
+  });
+
   it("muestra el error del proveedor de forma legible", async () => {
     const { admin } = fakeAdmin();
     const fetchImpl = (async () =>

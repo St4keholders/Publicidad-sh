@@ -124,7 +124,12 @@ export async function runCopilotTurn(params: {
       return { messages, reply, pending, executed };
     }
 
-    messages.push({ role: "assistant", content: res.content ?? null, tool_calls: res.tool_calls });
+    messages.push({
+      role: "assistant",
+      content: res.content ?? null,
+      tool_calls: res.tool_calls,
+      ...(res.reasoning_content ? { reasoning_content: res.reasoning_content } : {}),
+    });
     for (const call of res.tool_calls) {
       const tool = getCopilotTool(call.function.name);
       const args = parseArgs(call.function.arguments);

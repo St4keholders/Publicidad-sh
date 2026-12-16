@@ -14,6 +14,7 @@ export const COPILOT_PROVIDERS = {
     modelHint: "gemini-2.5-flash",
   },
   openrouter: { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", modelHint: "openai/gpt-4.1-mini" },
+  deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com", modelHint: "deepseek-flash" },
   custom: { label: "Otro (compatible con OpenAI)", baseUrl: "", modelHint: "" },
 } as const;
 export type CopilotProvider = keyof typeof COPILOT_PROVIDERS;

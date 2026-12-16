@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Check, Paperclip, Send, Settings2, X, Loader2, FileSpreadsheet } from "lucide-react";
 
-type Provider = "openai" | "anthropic" | "gemini" | "openrouter" | "custom";
+type Provider = "openai" | "anthropic" | "gemini" | "openrouter" | "deepseek" | "custom";
 type Mode = "confirm" | "auto";
 
 interface PublicSettings {
